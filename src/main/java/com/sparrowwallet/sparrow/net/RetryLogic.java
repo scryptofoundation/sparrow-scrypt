@@ -33,6 +33,10 @@ public class RetryLogic<T> {
             try {
                 return caller.call();
             } catch(Exception e) {
+                //A server refusing access refuses every attempt, and its transport is closed: say so at once
+                if(AccessKeyException.in(e) != null) {
+                    throw e;
+                }
                 if(retryExceptionTypes.contains(e.getClass())) {
                     if(--remainingAttempts == 0) {
                         throw new ServerException("Retries exhausted", e);

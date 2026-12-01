@@ -63,7 +63,7 @@ public class UtxosDialog extends WalletDialog {
                             || StatusTransitions.canUnfreeze(utxoEntry.getHashIndex().getStatus()))) {
                         utxoEntry.getHashIndex().setStatus(StatusTransitions.canUnfreeze(utxoEntry.getHashIndex().getStatus()) ? null : Status.FROZEN);
                         utxos.invalidate();
-                        EventManager.get().post(new WalletUtxoStatusChangedEvent(utxoEntry.getWallet(), List.of(utxoEntry.getHashIndex())));
+                        EventManager.get().post(new WalletUtxoStatusChangedEvent(utxoEntry.getOwningWallet(), List.of(utxoEntry.getHashIndex())));
                     }
                 }
             }

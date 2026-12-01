@@ -15,6 +15,7 @@ import java.security.*;
 import java.security.cert.*;
 import java.security.cert.Certificate;
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 
 public class TcpOverTlsTransport extends TcpTransport {
@@ -31,10 +32,18 @@ public class TcpOverTlsTransport extends TcpTransport {
     int handshakeTimeoutMillis = 30000;
 
     public TcpOverTlsTransport(HostAndPort server) throws NoSuchAlgorithmException, KeyManagementException, CertificateException, KeyStoreException, IOException {
+        this(server, false);
+    }
+
+    /**
+     * caOnly: trust only the JDK's CA trust store, with the host name checked, never a first-seen or saved self-signed
+     * certificate. For a connection that carries an access key.
+     */
+    protected TcpOverTlsTransport(HostAndPort server, boolean caOnly) throws NoSuchAlgorithmException, KeyManagementException, CertificateException, KeyStoreException, IOException {
         super(server);
 
         TrustManager[] trustManagers;
-        if(Storage.getCaCertificateFile(server.getHost()) != null) {
+        if(caOnly || Storage.getCaCertificateFile(server.getHost()) != null) {
             trustManagers = getCaTrustManagers();
             this.usingCaTrust = true;
         } else {
@@ -58,6 +67,35 @@ public class TcpOverTlsTransport extends TcpTransport {
         sslContext.init(null, trustManagers, null);
 
         sslSocketFactory = sslContext.getSocketFactory();
+    }
+
+    /** A transport verified against the CA trust store with the host name checked, through the proxy when one is given. */
+    public static TcpOverTlsTransport caVerified(HostAndPort server, HostAndPort proxy) throws NoSuchAlgorithmException, KeyManagementException, CertificateException, KeyStoreException, IOException {
+        return proxy == null ? new TcpOverTlsTransport(server, true) : new ProxyTcpOverTlsTransport(server, proxy, true);
+    }
+
+    /** Whether the server's certificate is checked against the CA trust store, and its host name too (unless an onion host). */
+    public boolean isCaVerified() {
+        return usingCaTrust;
+    }
+
+    /**
+     * With an access key, a certificate that fails CA verification is said in the app's own sentence, not as a TLS failure:
+     * that would warn of a changed certificate and offer to delete the one saved for the host, when the key simply needs
+     * a CA-verified connection.
+     */
+    @Override
+    public void connect() throws ServerException {
+        try {
+            super.connect();
+        } catch(TlsServerException e) {
+            if(hasAccessKey() && usingCaTrust && !Protocol.isOnionAddress(server)) {
+                AccessKeyException refusal = new AccessKeyException(AccessKeyException.NOT_SECURE);
+                refusal.initCause(e);
+                throw new ServerException(AccessKeyException.NOT_SECURE, refusal);
+            }
+            throw e;
+        }
     }
 
     @Override
@@ -136,6 +174,21 @@ public class TcpOverTlsTransport extends TcpTransport {
         return trustManagerFactory.getTrustManagers();
     }
 
+    /**
+     * Returns the expiry date of the certificate in the given file if it has expired, otherwise null.
+     */
+    public static Date getExpiredAt(File crtFile) {
+        try(FileInputStream fis = new FileInputStream(crtFile)) {
+            if(CertificateFactory.getInstance("X.509").generateCertificate(fis) instanceof X509Certificate x509Certificate && x509Certificate.getNotAfter().before(new Date())) {
+                return x509Certificate.getNotAfter();
+            }
+        } catch(IOException | CertificateException e) {
+            log.warn("Could not read certificate at " + crtFile.getAbsolutePath(), e);
+        }
+
+        return null;
+    }
+
     protected void createSocket() throws IOException {
         socket = sslSocketFactory.createSocket();
         socket.connect(new InetSocketAddress(server.getHost(), server.getPortOrDefault(Protocol.SSL.getDefaultPort())));
@@ -210,7 +263,7 @@ public class TcpOverTlsTransport extends TcpTransport {
                 x509Certs[i] = (X509Certificate)certs[i];
             }
 
-            String authType = x509Certs[0].getPublicKey().getAlgorithm().equals("EC") ? "ECDHE_ECDSA" : "RSA";
+            String authType = x509Certs[0].getPublicKey().getAlgorithm().equals("EC") ? "ECDHE_ECDSA" : "ECDHE_RSA";
             defaultTm.checkServerTrusted(x509Certs, authType);
 
             //Match the hostname as CA validated connections do, so that a certificate saved here can be validated when it is used

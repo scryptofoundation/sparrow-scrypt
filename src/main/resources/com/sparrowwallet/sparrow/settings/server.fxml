@@ -164,6 +164,10 @@
                     </graphic>
                 </Button>
             </Field>
+            <Field text="Access key:">
+                <PasswordField fx:id="electrumAccessKey" promptText="Only if your server asks for one" />
+                <HelpLabel helpText="A key from your own Scrypto stack. It is sent once on connecting, and only to this server." />
+            </Field>
             <Field text="Use Proxy:">
                 <UnlabeledToggleSwitch fx:id="useProxy"/><HelpLabel helpText="All external addresses will be connected via this proxy if configured." />
             </Field>
@@ -218,6 +222,10 @@
             </Field>
             <Field fx:id="inscriptionsUrlField" text="URL:">
                 <TextField fx:id="inscriptionsUrl" promptText="e.g. http://127.0.0.1:8080 (your own ord indexer)" />
+            </Field>
+            <Field fx:id="inscriptionsKeyField" text="Access key:">
+                <PasswordField fx:id="inscriptionsAccessKey" promptText="Only if your server asks for one" />
+                <HelpLabel helpText="A key from your own Scrypto stack. It is sent once for a session, and only to this server." />
             </Field>
             <Field text="">
                 <Button fx:id="inscriptionsTest" graphicTextGap="5" text="Test">

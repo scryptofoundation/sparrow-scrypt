@@ -100,6 +100,7 @@ public class Config {
     private Map<String, ServerSettings> coinServers;
     private Map<String, Server> coinBlockExplorers;
     private Map<String, InscriptionSettings> coinInscriptions;
+    private Map<String, String> accessKeys;
     private boolean useProxy;
     private String proxyServer;
     private boolean autoSwitchProxy = true;
@@ -669,6 +670,30 @@ public class Config {
         settings.mode = mode;
         if(customUrl != null) {
             settings.customUrl = customUrl;
+        }
+        flush();
+    }
+
+    /**
+     * The access key entered for one server host (a Scrypto stack's gatekeeper), or null. Keyed by host so a key can only
+     * ever reach the server it was entered for, whatever coin or setting is active. Kept here like the Core RPC
+     * password: an access key, not wallet material.
+     */
+    public String getAccessKey(String host) {
+        return accessKeys == null || host == null ? null : accessKeys.get(host.toLowerCase(Locale.ROOT));
+    }
+
+    public void setAccessKey(String host, String key) {
+        if(host == null) {
+            return;
+        }
+        if(accessKeys == null) {
+            accessKeys = new LinkedHashMap<>();
+        }
+        if(key == null || key.isBlank()) {
+            accessKeys.remove(host.toLowerCase(Locale.ROOT));
+        } else {
+            accessKeys.put(host.toLowerCase(Locale.ROOT), key.strip());
         }
         flush();
     }

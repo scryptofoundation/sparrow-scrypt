@@ -8,7 +8,7 @@ The [wiki](../../wiki) has a guide to every part of the app.
 
 ## Status: beta
 
-Current version: **2.5.7 beta 5** (tag `scrypt-v2.5.7-beta.5`), based on Sparrow Wallet 2.5.7.
+Current version: **2.5.7 beta 6** (tag `scrypt-v2.5.7-beta.6`), based on Sparrow Wallet 2.5.7 and the fixes made to it since.
 
 Sparrow-Scrypt is in public testing. Expect bugs. Use test coins where you can and small amounts where you can't, and never put a seed that holds real savings into a beta build.
 
@@ -34,6 +34,7 @@ Every coin is supported on mainnet, through the public servers listed below or y
 - Seed imports from each coin's own wallet app (MyDoge, Peppool, Dingo, JunkieWally, luckycoinwallet, Nintondo) and from Cake Wallet.
 - An encrypted seed backup file (Argon2id and AES-GCM, with its own password).
 - LitVM on testnet: zkLTC, ERC-20 tokens, NFTs, token creation and bridges, linked to a Litecoin wallet. LitVM requests go through the app's proxy or Tor, and a send whose outcome is not known yet keeps a notice until it is.
+- Your own Electrum and inscription servers can ask for an access key. The app sends a key only over TLS checked against a certificate authority, or to an onion host through Tor.
 - An Android companion app, [Sparrow-Scrypt Mobile](https://github.com/scryptofoundation/sparrow-scrypt-mobile), paired by QR, that can also act as an air-gapped signer.
 
 ## Screenshots

@@ -10,11 +10,11 @@ import com.sparrowwallet.tern.http.client.HttpProxyProtocol;
 import com.sparrowwallet.tern.http.client.JettyHttpClientService;
 import org.eclipse.jetty.client.HttpClient;
 import org.eclipse.jetty.client.ProxyConfiguration;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.util.BytesContentProvider;
-import org.eclipse.jetty.client.util.InputStreamResponseListener;
+import org.eclipse.jetty.client.BytesRequestContent;
+import org.eclipse.jetty.client.InputStreamResponseListener;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.http.HttpCookieStore;
 import org.eclipse.jetty.http.HttpMethod;
-import org.eclipse.jetty.util.HttpCookieStore;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.eclipse.jetty.util.thread.QueuedThreadPool;
 import org.eclipse.jetty.util.thread.ScheduledExecutorScheduler;
@@ -67,7 +67,8 @@ final class LitVmTransport implements EvmTransport {
         }
     }
 
-    private static final String SOCKS5_PROXY = "com.sparrowwallet.tern.http.client.socks5.Socks5Proxy";
+    //tern from 1.1 makes jetty's own SOCKS5 proxy, which sends the host name to the proxy for it to resolve
+    private static final String SOCKS5_PROXY = "org.eclipse.jetty.client.Socks5Proxy";
 
     private static final Map<Coin, LitVmTransport> APP = new ConcurrentHashMap<>();
 
@@ -159,15 +160,15 @@ final class LitVmTransport implements EvmTransport {
                 if(header.getKey().equalsIgnoreCase("Content-Type")) {
                     contentType = header.getValue();
                 } else {
-                    request.header(header.getKey(), header.getValue());
+                    request.headers(fields -> fields.add(header.getKey(), header.getValue()));
                 }
             }
             if(body != null) {
-                request.content(new BytesContentProvider(contentType == null ? "application/octet-stream" : contentType, body));
+                request.body(new BytesRequestContent(contentType == null ? "application/octet-stream" : contentType, body));
             }
             InputStreamResponseListener listener = new InputStreamResponseListener();
             request.send(listener);
-            org.eclipse.jetty.client.api.Response response = listener.get(millis, TimeUnit.MILLISECONDS);
+            org.eclipse.jetty.client.Response response = listener.get(millis, TimeUnit.MILLISECONDS);
             status = response.getStatus();
             try(InputStream in = listener.getInputStream()) {
                 data = in.readNBytes(maxBytes < Integer.MAX_VALUE ? maxBytes + 1 : maxBytes);
@@ -261,9 +262,10 @@ final class LitVmTransport implements EvmTransport {
         if(trust != null) {
             ssl.setTrustStore(trust);
         }
-        HttpClient client = new HttpClient(ssl);
+        HttpClient client = new HttpClient();
+        client.setSslContextFactory(ssl);
         client.setFollowRedirects(false);
-        client.setCookieStore(new HttpCookieStore.Empty());
+        client.setHttpCookieStore(new HttpCookieStore.Empty());
         client.setConnectTimeout(EvmTransport.CONNECT_TIMEOUT.toMillis());
         client.setUserAgentField(null);
         QueuedThreadPool threads = new QueuedThreadPool();
@@ -276,7 +278,7 @@ final class LitVmTransport implements EvmTransport {
         if(socks == null || !socks.getClass().getName().equals(SOCKS5_PROXY)) {
             throw new IllegalStateException("No SOCKS5 proxy could be made");
         }
-        client.getProxyConfiguration().getProxies().add(socks);
+        client.getProxyConfiguration().addProxy(socks);
         return client;
     }
 

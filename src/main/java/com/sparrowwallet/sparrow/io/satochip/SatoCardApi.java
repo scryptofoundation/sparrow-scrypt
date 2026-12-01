@@ -164,6 +164,7 @@ public class SatoCardApi extends CardApi {
         //The chain's signature hash, from the wallet that knows the chain and its tip, before anything is signed; a PSBT of another coin is refused
         wallet.stampSigHashPrefix(psbt);
         Map<PSBTInput, WalletNode> signingNodes = wallet.getSigningNodes(psbt);
+        signingNodes.keySet().forEach(PSBTInput::verifySilentPaymentSigHash);
         for(PSBTInput psbtInput : psbt.getPsbtInputs()) {
             if(!psbtInput.isSigned()) {
                 WalletNode signingNode = signingNodes.get(psbtInput);

@@ -23,6 +23,11 @@ public class ProxyTcpOverTlsTransport extends TcpOverTlsTransport {
         this.proxy = proxy;
     }
 
+    ProxyTcpOverTlsTransport(HostAndPort server, HostAndPort proxy, boolean caOnly) throws IOException, CertificateException, NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
+        super(server, caOnly);
+        this.proxy = proxy;
+    }
+
     public ProxyTcpOverTlsTransport(HostAndPort server, File crtFile, HostAndPort proxy) throws IOException, CertificateException, NoSuchAlgorithmException, KeyStoreException, KeyManagementException {
         super(server, crtFile);
         this.proxy = proxy;

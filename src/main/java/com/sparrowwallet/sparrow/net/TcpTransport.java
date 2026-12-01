@@ -3,6 +3,9 @@ package com.sparrowwallet.sparrow.net;
 import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
+import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcMethod;
+import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcOptional;
+import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcParam;
 import com.github.arteam.simplejsonrpc.server.JsonRpcServer;
 import com.google.common.base.Splitter;
 import com.google.common.net.HostAndPort;
@@ -21,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -29,6 +33,7 @@ import java.util.concurrent.locks.Condition;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public class TcpTransport implements CloseableTransport, TimeoutCounter {
     private static final Logger log = LoggerFactory.getLogger(TcpTransport.class);
@@ -40,8 +45,13 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
     private static final int[] SLOW_READ_TIMEOUT_SECS = {34, 68, 124, 208};
     public static final long PER_REQUEST_READ_TIMEOUT_MILLIS = 50;
     public static final int SOCKET_READ_TIMEOUT_MILLIS = 5000;
+    private static final int MAX_RESPONSE_CHARS = 256 * 1024 * 1024; //Above a default page of 1MB transactions as hex, and many times the largest valid transaction
     private static final Pattern ID_PATTERN = Pattern.compile("\"id\"\\s*:\\s*(\\d+)");
     private static final JsonFactory JSON_FACTORY = new JsonFactory();
+
+    //The replies of a working proxy that could not reach the server, as SocksSocketImpl words them, which say nothing against the proxy itself
+    private static final Set<String> SOCKS_DESTINATION_FAILURES = Set.of("SOCKS server general failure", "SOCKS: Network unreachable", "SOCKS: Host unreachable",
+            "SOCKS: Connection refused", "SOCKS: TTL expired", "SOCKS server couldn't reach destination");
 
     private static final AtomicLong deliveredResponses = new AtomicLong(); //Counts the responses delivered to callers ordering notifications with responses
     private static final ThreadLocal<Long> lastResponseSequence = new ThreadLocal<>(); //Sequence of the response this thread's last RPC received
@@ -65,12 +75,22 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
     private volatile boolean closed = false;
     private boolean firstRead = true;
     private int readTimeoutIndex;
+    private volatile int timeoutCount;
     private int requestIdCount = 1;
+
+    private final char[] readBuffer = new char[8192];
+    private int readBufferPos;
+    private int readBufferEnd;
+    int maxResponseChars = MAX_RESPONSE_CHARS;
 
     private final JsonRpcServer jsonRpcServer = new JsonRpcServer();
     private final SubscriptionService subscriptionService = new SubscriptionService();
 
     private Exception lastException;
+
+    //A Scrypto stack's access key, sent once as the connection's first line; null for every other server
+    private volatile String accessKey;
+    private volatile boolean answeredBefore;
 
     public TcpTransport(HostAndPort server) {
         this(server, null);
@@ -121,6 +141,12 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
             Set<String> recvIdSet;
             do {
                 recv = readResponse();
+                if(!answeredBefore) {
+                    answeredBefore = true;
+                    if(errorCode(recv) == -32051) {
+                        throw new AccessKeyException(AccessKeyException.NEEDS_KEY);
+                    }
+                }
                 recvIdSet = extractIdSet(recv);
                 if(!sentIdSet.equals(recvIdSet)) {
                     log.info("Discarding stale response with ids " + recvIdSet + " (expected " + sentIdSet + ")");
@@ -163,19 +189,19 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
 
         //This deadline must bound the entire wait for a response, not just acquiring readLock below. The read thread releases
         //readLock while blocked on the socket, so tryLock() returns almost immediately and the real wait is the await further down
-        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos((readTimeouts[readTimeoutIndex] * 1000L) + (requestIdCount * PER_REQUEST_READ_TIMEOUT_MILLIS));
+        if(readTimeoutIndex == readTimeouts.length - 1) {
+            readTimeoutIndex--;
+        }
+
+        long startNanos = System.nanoTime();
+        long deadlineNanos = getDeadlineNanos(startNanos);
 
         try {
             if(!readLock.tryLock(deadlineNanos - System.nanoTime(), TimeUnit.NANOSECONDS)) {
-                escalateReadTimeout();
-                throw new IOException("No response from server");
+                throw timeout();
             }
         } catch(InterruptedException e) {
             throw new IOException("Read thread interrupted");
-        }
-
-        if(readTimeoutIndex == readTimeouts.length - 1) {
-            readTimeoutIndex--;
         }
 
         try {
@@ -187,8 +213,12 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
             while(reading && running) {
                 long remainingNanos = deadlineNanos - System.nanoTime();
                 if(remainingNanos <= 0) {
-                    escalateReadTimeout();
-                    throw new IOException("No response from server");
+                    if(readTimeoutIndex < readTimeouts.length - 1) {
+                        extendReadTimeout();
+                        deadlineNanos = getDeadlineNanos(startNanos);
+                        continue;
+                    }
+                    throw timeout();
                 }
 
                 try {
@@ -218,24 +248,35 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         }
     }
 
-    //Note the connection is deliberately left open here - callers retry over the same transport with the escalated
-    //timeout and a halved batch page size, discarding the stale response that a slow server eventually delivers
-    private void escalateReadTimeout() {
-        readTimeoutIndex = Math.min(readTimeoutIndex + 1, readTimeouts.length - 1);
-        log.warn("No response from server, setting read timeout to " + readTimeouts[readTimeoutIndex] + " secs");
+    private long getDeadlineNanos(long startNanos) {
+        return startNanos + TimeUnit.MILLISECONDS.toNanos((readTimeouts[readTimeoutIndex] * 1000L) + (requestIdCount * PER_REQUEST_READ_TIMEOUT_MILLIS));
+    }
+
+    //Keep waiting for the response rather than sending the request again. A server that answers requests in turn, as electrs does, still has the request
+    //queued, so a resend only arrives behind it and doubles the work. The longer timeout is kept for later requests to this server
+    private void extendReadTimeout() {
+        readTimeoutIndex++;
+        log.info("No response from server in " + readTimeouts[readTimeoutIndex - 1] + " secs, waiting up to " + readTimeouts[readTimeoutIndex] + " secs");
+    }
+
+    //Note the connection is deliberately left open here - callers retry over the same transport with a halved batch page size,
+    //discarding the stale response that a slow server eventually delivers
+    private IOException timeout() {
+        timeoutCount++;
+        log.warn("No response from server in " + readTimeouts[readTimeoutIndex] + " secs");
+        return new IOException("No response from server");
     }
 
     public void readInputLoop() throws ServerException {
-        BufferedReader in;
+        Reader in;
         try {
-            in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            in = new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8);
         } catch(IOException e) {
             if(!closed) {
                 log.error("Error opening socket inputstream", e);
             }
             if(running) {
                 signalException(e);
-                running = false;
             }
             return;
         }
@@ -259,8 +300,11 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
             try {
                 String received = readInputStream(in);
                 wireLog.info("< " + received);
-                if(isNotification(received)) {
+                MessageType messageType = getMessageType(received);
+                if(messageType == MessageType.SUBSCRIPTION_NOTIFICATION) {
                     jsonRpcServer.handle(received, subscriptionService);
+                } else if(messageType == MessageType.OTHER_NOTIFICATION) {
+                    warnUnhandledNotification();
                 } else {
                     deliverResponse(received);
                 }
@@ -272,9 +316,8 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
                     log.trace("Connection error while reading", e);
                 }
                 if(running) {
-                    signalException(e);
                     //Allow this thread to terminate as we will need to reconnect with a new transport anyway
-                    running = false;
+                    signalException(e);
                 }
             }
         }
@@ -299,6 +342,8 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         readLock.lock();
         try {
             lastException = e;
+            //Set before the waiting caller wakes, so it sees the transport disconnected along with the exception
+            running = false;
             reading = false;
             readingCondition.signal();
         } finally {
@@ -306,7 +351,7 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         }
     }
 
-    protected String readInputStream(BufferedReader in) throws IOException {
+    protected String readInputStream(Reader in) throws IOException {
         String response = readLine(in);
 
         if(response == null) {
@@ -316,16 +361,55 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         return response;
     }
 
-    private String readLine(BufferedReader in) throws IOException {
+    //Unlike BufferedReader.readLine(), keeps the start of a line when a socket read times out partway through it
+    private String readLine(Reader in) throws IOException {
+        StringBuilder line = new StringBuilder();
         while(!socket.isClosed()) {
-            try {
-                return in.readLine();
-            } catch(SocketTimeoutException e) {
-                //ignore and continue
+            if(readBufferPos == readBufferEnd) {
+                int read;
+                try {
+                    read = in.read(readBuffer, 0, readBuffer.length);
+                } catch(SocketTimeoutException e) {
+                    continue;
+                }
+
+                if(read < 0) {
+                    return line.isEmpty() ? null : line.toString();
+                }
+
+                readBufferPos = 0;
+                readBufferEnd = read;
+            }
+
+            for(int i = readBufferPos; i < readBufferEnd; i++) {
+                if(readBuffer[i] == '\n') {
+                    line.append(readBuffer, readBufferPos, i - readBufferPos);
+                    readBufferPos = i + 1;
+                    if(!line.isEmpty() && line.charAt(line.length() - 1) == '\r') {
+                        line.setLength(line.length() - 1);
+                    }
+
+                    return line.toString();
+                }
+            }
+
+            line.append(readBuffer, readBufferPos, readBufferEnd - readBufferPos);
+            readBufferPos = readBufferEnd;
+            if(line.length() > maxResponseChars) {
+                throw new IOException("Server response exceeded " + maxResponseChars + " characters");
             }
         }
 
         return null;
+    }
+
+    protected boolean hasAccessKey() {
+        return accessKey != null;
+    }
+
+    /** Sets the access key to send on connecting; only for a "Your own" server it was entered for. */
+    public void setAccessKey(String accessKey) {
+        this.accessKey = accessKey == null || accessKey.isBlank() ? null : accessKey.strip();
     }
 
     public void connect() throws ServerException {
@@ -333,15 +417,85 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
             createSocket();
             log.debug("Created " + socket);
             socket.setSoTimeout(SOCKET_READ_TIMEOUT_MILLIS);
+            if(accessKey != null) {
+                unlock();
+            }
             running = true;
         } catch(SSLHandshakeException e) {
             throw new TlsServerException(server, e);
+        } catch(AccessKeyException e) {
+            closeQuietly();
+            throw new ServerException(e.getMessage(), e);
         } catch(IOException e) {
-            if(e.getStackTrace().length > 0 && e.getStackTrace()[0].getClassName().contains("SocksSocketImpl")) {
+            if(e.getStackTrace().length > 0 && e.getStackTrace()[0].getClassName().contains("SocksSocketImpl") && !SOCKS_DESTINATION_FAILURES.contains(e.getMessage())) {
                 throw new ProxyServerException(e);
             }
 
             throw new ServerException(e);
+        }
+    }
+
+    /**
+     * Sends the access key as the first line and reads the one-line answer before anything else uses the socket. Neither
+     * line is logged. A refusal is said in the app's own sentence; a server that does not know the method (any plain
+     * Electrum server) answers an error and the connection carries on without the key.
+     */
+    private void unlock() throws IOException {
+        com.fasterxml.jackson.databind.node.ObjectNode request = OBJECT_MAPPER.createObjectNode();
+        request.put("jsonrpc", "2.0").put("id", "stack-auth").put("method", "stack.auth").putArray("params").add(accessKey);
+        PrintWriter out = new PrintWriter(new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8)));
+        out.println(OBJECT_MAPPER.writeValueAsString(request));
+        out.flush();
+
+        java.io.InputStream in = socket.getInputStream();
+        java.io.ByteArrayOutputStream line = new java.io.ByteArrayOutputStream();
+        int b;
+        while((b = in.read()) != -1 && b != '\n') {
+            if(line.size() >= 4096) {
+                throw new IOException("Oversized answer to the access key");
+            }
+            line.write(b);
+        }
+        if(b == -1 && line.size() == 0) {
+            throw new IOException("The server closed the connection");
+        }
+
+        int code = errorCode(line.toString(StandardCharsets.UTF_8));
+        if(code == -32052) {
+            throw new AccessKeyException(AccessKeyException.NOT_ACCEPTED);
+        }
+        if(code == -32051) {
+            throw new AccessKeyException(AccessKeyException.NEEDS_KEY);
+        }
+        if(code == -32053) {
+            throw new IOException("Too many connections are using this access key.");
+        }
+        answeredBefore = true;
+    }
+
+    /** The JSON-RPC error code of a single response, or 0 when it is not an error (or not one object). */
+    static int errorCode(String response) {
+        if(response == null || !response.contains("\"error\"")) {
+            return 0;
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node = OBJECT_MAPPER.readTree(response);
+            com.fasterxml.jackson.databind.JsonNode code = node.path("error").path("code");
+            return code.isInt() ? code.intValue() : 0;
+        } catch(IOException e) {
+            return 0;
+        }
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper OBJECT_MAPPER = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private void closeQuietly() {
+        try {
+            if(socket != null) {
+                socket.close();
+            }
+        } catch(IOException e) {
+            //Already refused
         }
     }
 
@@ -381,9 +535,13 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         }
     }
 
+    public boolean isRequestPending() {
+        return clientRequestLock.isLocked();
+    }
+
     @Override
     public int getTimeoutCount() {
-        return readTimeoutIndex;
+        return timeoutCount;
     }
 
     static long getDeliveredResponses() {
@@ -395,23 +553,73 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         return sequence == null ? 0L : sequence;
     }
 
-    private static boolean isNotification(String json) {
+    //The params of each notification the subscription service handles, by name, and those of them it requires
+    private record SubscriptionParams(Set<String> names, Set<String> required) {}
+
+    private static final Map<String, SubscriptionParams> SUBSCRIPTION_PARAMS = Arrays.stream(SubscriptionService.class.getMethods())
+            .filter(method -> method.isAnnotationPresent(JsonRpcMethod.class))
+            .collect(Collectors.toUnmodifiableMap(method -> method.getAnnotation(JsonRpcMethod.class).value(), method -> new SubscriptionParams(
+                    Arrays.stream(method.getParameters()).map(parameter -> parameter.getAnnotation(JsonRpcParam.class).value()).collect(Collectors.toUnmodifiableSet()),
+                    Arrays.stream(method.getParameters()).filter(parameter -> !parameter.isAnnotationPresent(JsonRpcOptional.class))
+                            .map(parameter -> parameter.getAnnotation(JsonRpcParam.class).value()).collect(Collectors.toUnmodifiableSet()))));
+
+    private static final long UNHANDLED_NOTIFICATION_WARNING_MILLIS = TimeUnit.MINUTES.toMillis(1);
+    private static final AtomicLong lastUnhandledNotificationWarning = new AtomicLong();
+
+    enum MessageType { RESPONSE, SUBSCRIPTION_NOTIFICATION, OTHER_NOTIFICATION }
+
+    //A notification names a method, and is passed on only where the subscription service handles that method with these params
+    static MessageType getMessageType(String json) {
         try(JsonParser parser = JSON_FACTORY.createParser(json)) {
             if(parser.nextToken() != JsonToken.START_OBJECT) {
-                return false;
+                return MessageType.RESPONSE;
             }
+
+            String method = null;
+            int paramCount = -1;
+            Set<String> paramNames = null;
             while(parser.nextToken() == JsonToken.FIELD_NAME) {
                 String field = parser.currentName();
                 JsonToken value = parser.nextToken();
-                if("method".equals(field)) {
-                    return value == JsonToken.VALUE_STRING;
+                if("method".equals(field) && value == JsonToken.VALUE_STRING) {
+                    method = parser.getText();
+                } else if("params".equals(field) && value == JsonToken.START_ARRAY) {
+                    paramCount = 0;
+                    while(parser.nextToken() != JsonToken.END_ARRAY) {
+                        parser.skipChildren();
+                        paramCount++;
+                    }
+                } else if("params".equals(field) && value == JsonToken.START_OBJECT) {
+                    paramNames = new LinkedHashSet<>();
+                    while(parser.nextToken() == JsonToken.FIELD_NAME) {
+                        paramNames.add(parser.currentName());
+                        parser.nextToken();
+                        parser.skipChildren();
+                    }
+                } else {
+                    parser.skipChildren();
                 }
-                parser.skipChildren();
             }
-            return false;
+
+            if(method == null) {
+                return MessageType.RESPONSE;
+            }
+
+            SubscriptionParams params = SUBSCRIPTION_PARAMS.get(method);
+            boolean handled = params != null && (paramNames != null ? params.names().containsAll(paramNames) && paramNames.containsAll(params.required())
+                    : paramCount >= params.required().size() && paramCount <= params.names().size());
+            return handled ? MessageType.SUBSCRIPTION_NOTIFICATION : MessageType.OTHER_NOTIFICATION;
         } catch(Exception e) {
             log.warn("Could not parse JSON-RPC message from server: " + e.getMessage());
-            return false;
+            return MessageType.RESPONSE;
+        }
+    }
+
+    private static void warnUnhandledNotification() {
+        long now = System.currentTimeMillis();
+        long last = lastUnhandledNotificationWarning.get();
+        if(now - last >= UNHANDLED_NOTIFICATION_WARNING_MILLIS && lastUnhandledNotificationWarning.compareAndSet(last, now)) {
+            log.warn("Ignoring notifications from server that do not match a subscription");
         }
     }
 

@@ -1,6 +1,7 @@
 package com.sparrowwallet.sparrow.event;
 
 import com.github.arteam.simplejsonrpc.client.exception.JsonRpcException;
+import com.sparrowwallet.sparrow.net.AccessKeyException;
 import com.sparrowwallet.sparrow.net.TlsServerException;
 
 public class ConnectionFailedEvent {
@@ -17,6 +18,11 @@ public class ConnectionFailedEvent {
     public String getMessage() {
         if(exception instanceof TlsServerException) {
             return exception.getMessage();
+        }
+
+        AccessKeyException accessKeyException = AccessKeyException.in(exception);
+        if(accessKeyException != null) {
+            return accessKeyException.getMessage();
         }
 
         Throwable cause = (exception.getCause() != null ? exception.getCause() : exception);

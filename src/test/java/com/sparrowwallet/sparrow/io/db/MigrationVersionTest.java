@@ -12,7 +12,8 @@ import java.sql.ResultSet;
 import java.util.Arrays;
 
 public class MigrationVersionTest {
-    //V10 to V12 are feature/coin-axis (Coin, LitVm, PendingMint), so upstream's silent payments migration is V13; V14 is the swap tab's (feature/swap-tab), so Doginals mints are V15 and inscription checks V16
+    //V10 to V12 are feature/coin-axis (Coin, LitVm, PendingMint), so upstream's silent payments migration is V13; V14 is the swap tab's (feature/swap-tab), so Doginals mints are V15 and inscription checks V16;
+    //upstream's transaction metadata migration (its V11, from 485eddb6 and the fiat rate and external label commits) is V17
     private static final File MIGRATIONS = new File("src/main/resources/" + DbPersistence.MIGRATION_RESOURCES_DIR);
 
     @TempDir
@@ -34,14 +35,14 @@ public class MigrationVersionTest {
     public void silentPaymentsMigrationFollowsTheCoinAxisOnes() {
         String[] migrations = MIGRATIONS.list((dir, name) -> name.matches("V1[0-9]__.*"));
         Arrays.sort(migrations);
-        Assertions.assertArrayEquals(new String[]{"V10__Coin.sql", "V11__LitVm.sql", "V12__PendingMint.sql", "V13__SilentPayments.sql", "V14__Swap.sql", "V15__DoginalMint.sql", "V16__InscriptionCheck.sql"}, migrations);
+        Assertions.assertArrayEquals(new String[]{"V10__Coin.sql", "V11__LitVm.sql", "V12__PendingMint.sql", "V13__SilentPayments.sql", "V14__Swap.sql", "V15__DoginalMint.sql", "V16__InscriptionCheck.sql", "V17__TransactionMetadata.sql"}, migrations);
     }
 
     @Test
-    public void freshDatabaseMigratesToV16() throws Exception {
+    public void freshDatabaseMigratesToV17() throws Exception {
         File db = new File(tempDir, "fresh");
         flyway(db, null).migrate();
-        Assertions.assertEquals("16", flyway(db, null).info().current().getVersion().getVersion());
+        Assertions.assertEquals("17", flyway(db, null).info().current().getVersion().getVersion());
         try(Connection connection = DriverManager.getConnection(url(db), "", "")) {
             for(String column : new String[]{"coin", "birthHeight"}) {
                 try(ResultSet columns = connection.getMetaData().getColumns(null, null, "wallet", column)) {
@@ -52,13 +53,13 @@ public class MigrationVersionTest {
     }
 
     @Test
-    public void ltcWalletAtV9MigratesToV16() throws Exception {
+    public void ltcWalletAtV9MigratesToV17() throws Exception {
         File db = new File(tempDir, "ltc");
         flyway(db, "9").migrate();
         Assertions.assertEquals("9", flyway(db, null).info().current().getVersion().getVersion());
 
         flyway(db, null).migrate();
-        Assertions.assertEquals("16", flyway(db, null).info().current().getVersion().getVersion());
+        Assertions.assertEquals("17", flyway(db, null).info().current().getVersion().getVersion());
         try(Connection connection = DriverManager.getConnection(url(db), "", "");
             ResultSet columns = connection.getMetaData().getColumns(null, null, "keystore", "silentPaymentScanAddress")) {
             Assertions.assertTrue(columns.next());

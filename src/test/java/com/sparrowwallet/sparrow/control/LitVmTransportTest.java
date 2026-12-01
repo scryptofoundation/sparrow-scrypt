@@ -487,14 +487,14 @@ public class LitVmTransportTest {
         org.eclipse.jetty.client.HttpClient built = LitVmTransport.build(via, null);
         LitVmTransport.requireProxied(built, via);
         Assertions.assertFalse(built.isFollowRedirects());
-        Assertions.assertTrue(built.getCookieStore().getCookies().isEmpty());
-        built.getCookieStore().add(URI.create("https://" + TLS_NAME + "/"), new java.net.HttpCookie("id", "42"));
-        Assertions.assertTrue(built.getCookieStore().getCookies().isEmpty(), "the client keeps cookies");
+        Assertions.assertTrue(built.getHttpCookieStore().all().isEmpty());
+        built.getHttpCookieStore().add(URI.create("https://" + TLS_NAME + "/"), org.eclipse.jetty.http.HttpCookie.from("id", "42"));
+        Assertions.assertTrue(built.getHttpCookieStore().all().isEmpty(), "the client keeps cookies");
         //Built for another proxy than is configured now
         Assertions.assertThrows(IllegalStateException.class, () -> LitVmTransport.requireProxied(built, HostAndPort.fromParts("127.0.0.1", deadPort)));
         Assertions.assertThrows(IllegalStateException.class, () -> LitVmTransport.requireProxied(built, HostAndPort.fromParts("localhost", socks.getLocalPort())));
         //Its proxy taken away, as a shared client's can be while it is rebuilt: it would connect directly, so it is refused
-        built.getProxyConfiguration().getProxies().clear();
+        List.copyOf(built.getProxyConfiguration().getProxies()).forEach(built.getProxyConfiguration()::removeProxy);
         Assertions.assertThrows(IllegalStateException.class, () -> LitVmTransport.requireProxied(built, via));
         Assertions.assertThrows(IllegalStateException.class, () -> LitVmTransport.requireProxied(new org.eclipse.jetty.client.HttpClient(), via));
     }

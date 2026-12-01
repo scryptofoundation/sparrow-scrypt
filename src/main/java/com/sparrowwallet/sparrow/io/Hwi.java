@@ -50,7 +50,8 @@ public class Hwi {
 
     public static final String LUCKYCOIN_HARDWARE_SIGNING_REFUSED = "Hardware wallets cannot sign this Luckycoin transaction. From block 276500 on, "
             + "Luckycoin signatures commit to its chain id (replay protection), while a hardware wallet signs by Bitcoin's rule, so Luckycoin nodes "
-            + "would reject its signatures. Sign with a software keystore instead.";
+            + "would reject its signatures. Sign with a software keystore, a smart card (Satochip, Keycard, Tapsigner) or Sparrow-Scrypt Mobile "
+            + "in air-gapped mode instead.";
     private static final String HWI_HOME_DIR = "hwi";
     private static final String LARK_HOME_DIR = "lark";
     private static final String BITBOX_FILENAME = "bitbox02.json";

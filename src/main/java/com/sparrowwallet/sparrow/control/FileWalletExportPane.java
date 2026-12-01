@@ -110,7 +110,7 @@ public class FileWalletExportPane extends TitledDescriptionPane {
         if(exporter.exportsAllWallets()) {
             fileName = wallet.getMasterName() + postfix;
         }
-        fileChooser.setInitialFileName(fileName + (extension == null || extension.isEmpty() ? "" : "." + extension));
+        AppServices.setInitialFileName(fileChooser, fileName + (extension == null || extension.isEmpty() ? "" : "." + extension));
 
         AppServices.moveToActiveWindowScreen(window, 800, 450);
         File file = fileChooser.showSaveDialog(window);
@@ -208,12 +208,15 @@ public class FileWalletExportPane extends TitledDescriptionPane {
         private final WalletExport exporter;
         private final File file;
         private final Wallet wallet;
+        private final com.sparrowwallet.drongo.Coin coin;
         private final String password;
 
         public FileWalletExportService(WalletExport exporter, File file, Wallet wallet, String password) {
             this.exporter = exporter;
             this.file = file;
             this.wallet = wallet;
+            //Read here, on the UI thread: the worker has no coin of its own, and the exporters check the wallet's derivations
+            this.coin = wallet.getCoin();
             this.password = password;
         }
 
@@ -222,12 +225,14 @@ public class FileWalletExportPane extends TitledDescriptionPane {
             return new Task<>() {
                 @Override
                 protected Void call() throws Exception {
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(coin);
                     try(OutputStream outputStream = new FileOutputStream(file)) {
                         exporter.exportWallet(wallet, outputStream, password);
                     } finally {
                         if(password != null) {
                             wallet.clearPrivate();
                         }
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
 
                     return null;

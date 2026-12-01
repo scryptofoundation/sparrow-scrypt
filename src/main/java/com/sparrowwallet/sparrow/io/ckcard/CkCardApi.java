@@ -196,6 +196,7 @@ public class CkCardApi extends CardApi {
         KeyDerivation cardKeyDerivation = cardKeystore.getKeyDerivation();
 
         Map<PSBTInput, WalletNode> signingNodes = wallet.getSigningNodes(psbt);
+        signingNodes.keySet().forEach(PSBTInput::verifySilentPaymentSigHash);
         for(PSBTInput psbtInput : psbt.getPsbtInputs()) {
             if(!psbtInput.isSigned()) {
                 WalletNode signingNode = signingNodes.get(psbtInput);

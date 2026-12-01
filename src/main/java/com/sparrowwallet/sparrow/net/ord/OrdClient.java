@@ -6,18 +6,20 @@ import com.google.common.net.HostAndPort;
 import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.io.Config;
+import com.sparrowwallet.sparrow.net.AccessKeyException;
 import com.sparrowwallet.sparrow.net.HttpClientService;
 import com.sparrowwallet.tern.http.client.HttpUsage;
-import org.eclipse.jetty.client.api.Request;
-import org.eclipse.jetty.client.api.Response;
-import org.eclipse.jetty.client.util.InputStreamResponseListener;
-import org.eclipse.jetty.client.util.StringContentProvider;
+import org.eclipse.jetty.client.InputStreamResponseListener;
+import org.eclipse.jetty.client.Request;
+import org.eclipse.jetty.client.Response;
+import org.eclipse.jetty.client.StringRequestContent;
 import org.eclipse.jetty.http.HttpMethod;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.util.Map;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -38,6 +40,8 @@ public class OrdClient {
     public static final String DOGECOIN_HTML_DIALECT = OrdDogecoinHtmlDialect.NAME;
     private static final long MAX_HEIGHT_DIFFERENCE = 3;
     private static final int TIMEOUT_SECONDS = 30;
+    //The most of a 401's body read to tell the stack's own refusal from another server's
+    private static final int MAX_UNAUTHORIZED_BODY = 1024;
     static final Pattern INSCRIPTION_ID = Pattern.compile("[0-9a-f]{64}i\\d{1,10}");
     private static final Pattern OUTPOINT = Pattern.compile("[0-9a-f]{64}:\\d{1,10}");
     static final Pattern RUNE_NAME = Pattern.compile("[A-Z•]{1,40}");
@@ -64,15 +68,90 @@ public class OrdClient {
         }
     };
 
+    //A Scrypto stack's access key, sent only to baseUrl's own host, once per ticket; null for every other server
+    private final String accessKey;
+    //Session tickets by server (scheme, host and port), shared by every client of that server; "" means the server is open
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> TICKETS = new java.util.concurrent.ConcurrentHashMap<>();
+
     public OrdClient(String baseUrl) {
         this(baseUrl, null);
     }
 
     OrdClient(String baseUrl, HttpClientService proxiedClient) {
+        this(baseUrl, proxiedClient, null);
+    }
+
+    OrdClient(String baseUrl, HttpClientService proxiedClient, String accessKey) {
+        this(baseUrl, proxiedClient, accessKey, null);
+    }
+
+    /** sslContext: for tests only, the TLS context of the direct client in place of the JDK's default (CA trust store, host name checked). */
+    OrdClient(String baseUrl, HttpClientService proxiedClient, String accessKey, javax.net.ssl.SSLContext sslContext) {
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
-        this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
+        //Redirects are never followed (a 3xx is a failure), so no header can be carried on to another host
+        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).followRedirects(HttpClient.Redirect.NEVER);
+        if(sslContext != null) {
+            builder.sslContext(sslContext);
+        }
+        this.httpClient = builder.build();
         this.proxiedClient = proxiedClient;
         this.dialect = OrdServer.isNintondo(this.baseUrl) ? new NintondoDialect(this.baseUrl) : null;
+        this.accessKey = accessKey == null || accessKey.isBlank() ? null : accessKey.strip();
+    }
+
+    /** The access key for "Your own" server only, entered for its exact host. */
+    private static String accessKeyFor(String baseUrl) {
+        if(Config.get().getInscriptionServerMode() != InscriptionServerMode.CUSTOM) {
+            return null;
+        }
+        try {
+            return Config.get().getAccessKey(URI.create(baseUrl).getHost());
+        } catch(IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /** Whether a Jetty client checks a server's certificate chain against the trust store and its host name. */
+    static boolean verifiesCertificates(org.eclipse.jetty.util.ssl.SslContextFactory sslContextFactory) {
+        return sslContextFactory != null && !sslContextFactory.isTrustAll() && "HTTPS".equalsIgnoreCase(sslContextFactory.getEndpointIdentificationAlgorithm());
+    }
+
+    /**
+     * Why this client may not send its key or ticket, or null when it may: only over https with the certificate and host
+     * name verified (the JDK client always does; the proxy's Jetty client is checked), or to an onion host through the proxy.
+     */
+    private String keyRouteRefusal() {
+        boolean https = baseUrl.regionMatches(true, 0, "https://", 0, 8);
+        boolean verifiedTls = https && (proxiedClient == null || proxiedClientVerifies());
+        return AccessKeyException.routeRefusal(verifiedTls, OrdServer.isOnion(baseUrl), proxiedClient != null);
+    }
+
+    private boolean proxiedClientVerifies() {
+        try {
+            return verifiesCertificates(proxiedClient.getHttpClient(HttpUsage.DEFAULT).getJettyHttpClient().getSslContextFactory());
+        } catch(Exception e) {
+            //No client to check: not known to verify
+            return false;
+        }
+    }
+
+    /** Drops every cached session ticket, so the next request unlocks with the key as it is now. */
+    public static void forgetTickets() {
+        TICKETS.clear();
+    }
+
+    private static String origin(String url) {
+        URI uri = URI.create(url);
+        return (uri.getScheme() + "://" + uri.getRawAuthority()).toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Whether a request to url carries this client's key or ticket: only to baseUrl's own server, never a dialect's other hosts. */
+    boolean sendsKeyTo(String url) {
+        try {
+            return accessKey != null && origin(url).equals(origin(baseUrl));
+        } catch(IllegalArgumentException e) {
+            return false;
+        }
     }
 
     /**
@@ -81,8 +160,9 @@ public class OrdClient {
      */
     public static OrdClient forApp(String baseUrl) throws IOException {
         boolean proxyWanted = Config.get().isUseProxy() || AppServices.isTorRunning() || Config.get().requiresInternalTor();
+        String accessKey = accessKeyFor(baseUrl);
         if(!proxyWanted) {
-            return new OrdClient(baseUrl, null);
+            return new OrdClient(baseUrl, null, accessKey);
         }
         HostAndPort proxy = AppServices.getTorProxy();
         if(proxy == null) {
@@ -91,7 +171,7 @@ public class OrdClient {
         if(baseUrl.startsWith("http://") && !OrdServer.isOnion(baseUrl)) {
             throw new IOException("This inscriptions server uses plain http, which is not safe through a proxy or Tor. Use an https or .onion server.");
         }
-        return new OrdClient(baseUrl, AppServices.getHttpClientService());
+        return new OrdClient(baseUrl, AppServices.getHttpClientService(), accessKey);
     }
 
     /** The transport this client uses, so other index clients (tokens) share its proxy rules and size caps. */
@@ -338,20 +418,96 @@ public class OrdClient {
         return new String(request(url, postBody, "application/json", MAX_JSON_CHARS), StandardCharsets.UTF_8);
     }
 
-    /** One request to an absolute URL; a dialect may use several hosts, and each takes the same proxy route. */
+    /**
+     * One request to an absolute URL; a dialect may use several hosts, and each takes the same proxy route. To a Scrypto
+     * stack with a key, the key is sent once (header, never the URL) for a session ticket, and the ticket after that. A
+     * refused ticket is renewed once and the request tried once more, never in a loop. Only a 401 in the stack's own
+     * words means a key is needed; any other 401 stays an HTTP status.
+     */
     private byte[] request(String url, String jsonBody, String accept, int maxBytes) throws IOException {
+        if(!sendsKeyTo(url)) {
+            try {
+                return send(url, jsonBody, accept, maxBytes, Map.of());
+            } catch(HttpStatusException e) {
+                if(e.isStackRefusal() && accessKey == null && origin(url).equals(origin(baseUrl))) {
+                    throw new AccessKeyException(AccessKeyException.NEEDS_KEY);
+                }
+                throw e;
+            }
+        }
+
+        //Checked before anything is sent: neither the key nor a ticket goes over a connection that is not verified
+        String refusal = keyRouteRefusal();
+        if(refusal != null) {
+            throw new AccessKeyException(refusal);
+        }
+
+        try {
+            return send(url, jsonBody, accept, maxBytes, ticketHeader(ticket(false)));
+        } catch(HttpStatusException e) {
+            if(!e.isStackRefusal()) {
+                throw e;
+            }
+        }
+        try {
+            return send(url, jsonBody, accept, maxBytes, ticketHeader(ticket(true)));
+        } catch(HttpStatusException e) {
+            if(e.isStackRefusal()) {
+                throw new AccessKeyException(AccessKeyException.NEEDS_KEY);
+            }
+            throw e;
+        }
+    }
+
+    private static Map<String, String> ticketHeader(String ticket) {
+        return ticket.isEmpty() ? Map.of() : Map.of("X-Stack-Ticket", ticket);
+    }
+
+    /** The cached ticket for this server, or a new one from /stack/auth when there is none or renew is set. */
+    private String ticket(boolean renew) throws IOException {
+        String origin = origin(baseUrl);
+        synchronized(TICKETS) {
+            String cached = TICKETS.get(origin);
+            if(cached != null && !renew) {
+                return cached;
+            }
+            byte[] answer;
+            try {
+                //At the origin's root, where the stack's nginx serves it, whatever path ord is under (as the phone does)
+                answer = send(origin + "/stack/auth", "", "application/json", 4096, Map.of("X-Access-Key", accessKey));
+            } catch(HttpStatusException e) {
+                TICKETS.remove(origin);
+                if(e.getStatus() == 404 || e.getStatus() == 405) {
+                    //No gatekeeper here (plain ord): remember that, and carry on without the key
+                    TICKETS.put(origin, "");
+                    return "";
+                }
+                if(e.getStatus() == 403 || e.getStatus() == 401) {
+                    throw new AccessKeyException(AccessKeyException.NOT_ACCEPTED);
+                }
+                throw e;
+            }
+            com.fasterxml.jackson.databind.JsonNode ticket = objectMapper.readTree(answer).path("ticket");
+            String value = ticket.isTextual() ? ticket.asText() : "";
+            TICKETS.put(origin, value);
+            return value;
+        }
+    }
+
+    private byte[] send(String url, String jsonBody, String accept, int maxBytes, Map<String, String> headers) throws IOException {
         if(proxiedClient != null) {
-            return proxiedRequest(url, jsonBody, accept, maxBytes);
+            return proxiedRequest(url, jsonBody, accept, maxBytes, headers);
         }
 
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(TIMEOUT_SECONDS)).header("Accept", accept);
+        headers.forEach(builder::header);
         HttpRequest request = jsonBody == null ? builder.GET().build()
                 : builder.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(jsonBody)).build();
         try {
             HttpResponse<InputStream> response = httpClient.send(request, HttpResponse.BodyHandlers.ofInputStream());
             try(InputStream in = response.body()) {
                 if(response.statusCode() / 100 != 2) {
-                    throw new HttpStatusException(response.statusCode());
+                    throw new HttpStatusException(response.statusCode(), response.statusCode() == 401 && isStackRefusal(in));
                 }
                 return readCapped(in, maxBytes, TIMEOUT_SECONDS * 1000L);
             }
@@ -361,24 +517,50 @@ public class OrdClient {
         }
     }
 
-    private byte[] proxiedRequest(String url, String jsonBody, String accept, int maxBytes) throws IOException {
+    private byte[] proxiedRequest(String url, String jsonBody, String accept, int maxBytes, Map<String, String> headers) throws IOException {
         //The shared client's proxy can be cleared elsewhere (Tor restarting); never fall through to a direct connection
         if(proxiedClient.getTorProxy() == null) {
             throw new IOException("No proxy available for " + getHost() + "; not connecting directly.");
         }
         try {
             org.eclipse.jetty.client.HttpClient jetty = proxiedClient.getHttpClient(HttpUsage.DEFAULT).getJettyHttpClient();
+            //Never follow a redirect: Jetty would send the key or ticket on to the Location host; a 3xx is a failure below
             Request request = jetty.newRequest(url).method(jsonBody == null ? HttpMethod.GET : HttpMethod.POST)
-                    .header("Accept", accept).timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if(jsonBody != null) {
-                request.content(new StringContentProvider("application/json", jsonBody, StandardCharsets.UTF_8));
+                    .headers(fields -> fields.add("Accept", accept)).timeout(TIMEOUT_SECONDS, TimeUnit.SECONDS).followRedirects(false);
+            for(Map.Entry<String, String> header : headers.entrySet()) {
+                request.headers(fields -> fields.add(header.getKey(), header.getValue()));
             }
+            if(jsonBody != null) {
+                request.body(new StringRequestContent("application/json", jsonBody, StandardCharsets.UTF_8));
+            }
+            //Jetty's authentication handler takes every 401 without a WWW-Authenticate header (the stack sends none), buffers
+            //its body and fails the exchange, so the stream below never gets it; a request listener still sees the content
+            java.io.ByteArrayOutputStream unauthorizedBody = new java.io.ByteArrayOutputStream();
+            request.onResponseContent((answer, buffer) -> {
+                if(answer.getStatus() == 401) {
+                    synchronized(unauthorizedBody) {
+                        java.nio.ByteBuffer content = buffer.duplicate();
+                        int take = Math.min(content.remaining(), Math.max(0, MAX_UNAUTHORIZED_BODY + 1 - unauthorizedBody.size()));
+                        byte[] bytes = new byte[take];
+                        content.get(bytes);
+                        unauthorizedBody.write(bytes, 0, take);
+                    }
+                }
+            });
             InputStreamResponseListener listener = new InputStreamResponseListener();
             request.send(listener);
             Response response = listener.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
             try(InputStream in = listener.getInputStream()) {
                 if(response.getStatus() / 100 != 2) {
-                    throw new HttpStatusException(response.getStatus());
+                    boolean stackRefusal = false;
+                    if(response.getStatus() == 401) {
+                        //Reading to the end (or the failure) means every content notification has been made
+                        stackRefusal = isStackRefusal(in);
+                        synchronized(unauthorizedBody) {
+                            stackRefusal = stackRefusal || isStackRefusal(new java.io.ByteArrayInputStream(unauthorizedBody.toByteArray()));
+                        }
+                    }
+                    throw new HttpStatusException(response.getStatus(), stackRefusal);
                 }
                 return readCapped(in, maxBytes, TIMEOUT_SECONDS * 1000L);
             }
@@ -389,6 +571,20 @@ public class OrdClient {
             throw new IOException("Interrupted contacting " + getHost(), e);
         } catch(Exception e) {
             throw new IOException("Could not reach " + getHost() + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Whether a 401's body is the stack's own refusal: {"error":"access_key_required"} or {"error":"ticket_expired"}.
+     * Read from at most a small capped body; one too large, too slow or unreadable is not the stack's, and its words are
+     * never kept or shown.
+     */
+    static boolean isStackRefusal(InputStream in) {
+        try {
+            String said = objectMapper.readTree(readCapped(in, MAX_UNAUTHORIZED_BODY, 10_000L)).path("error").asText("");
+            return said.equals("access_key_required") || said.equals("ticket_expired");
+        } catch(Exception e) {
+            return false;
         }
     }
 
@@ -503,14 +699,25 @@ public class OrdClient {
 
     public static class HttpStatusException extends IOException {
         private final int status;
+        private final boolean stackRefusal;
 
         public HttpStatusException(int status) {
+            this(status, false);
+        }
+
+        HttpStatusException(int status, boolean stackRefusal) {
             super("Inscriptions server returned HTTP " + status);
             this.status = status;
+            this.stackRefusal = stackRefusal;
         }
 
         public int getStatus() {
             return status;
+        }
+
+        /** A 401 in the stack's own words (a key or a new ticket is needed), not some other server's login. */
+        boolean isStackRefusal() {
+            return stackRefusal;
         }
     }
 

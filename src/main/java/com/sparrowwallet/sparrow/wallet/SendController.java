@@ -7,7 +7,6 @@ import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.drongo.SecureString;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.MwebAddress;
-import com.sparrowwallet.sparrow.wallet.collectibles.CheckedTxoFilter;
 import com.sparrowwallet.sparrow.wallet.collectibles.CollectiblesManager;
 import com.sparrowwallet.drongo.bip47.PaymentCode;
 import com.sparrowwallet.drongo.bip47.SecretPoint;
@@ -61,7 +60,6 @@ import tornadofx.control.Field;
 
 import java.io.IOException;
 import java.net.URL;
-import java.security.SecureRandom;
 import java.text.DecimalFormat;
 import java.util.*;
 import java.util.regex.Pattern;
@@ -71,7 +69,6 @@ import static com.sparrowwallet.sparrow.AppServices.*;
 
 public class SendController extends WalletFormController implements Initializable {
     private static final Logger log = LoggerFactory.getLogger(SendController.class);
-    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     @FXML
     private TabPane paymentTabs;
@@ -262,6 +259,12 @@ public class SendController extends WalletFormController implements Initializabl
         initializeTabHeader(0);
 
         paymentTabs.getTabs().addListener((ListChangeListener<Tab>) c -> {
+            while(c.next()) {
+                if(c.wasRemoved()) {
+                    c.getRemoved().stream().filter(tab -> !c.getList().contains(tab)).forEach(tab -> EventManager.get().unregister(tab.getUserData()));
+                }
+            }
+
             if(tabHeader != null) {
                 tabHeader.setVisible(c.getList().size() > 1);
             }
@@ -372,12 +375,12 @@ public class SendController extends WalletFormController implements Initializabl
 
         BitcoinUnit unit = getBitcoinUnit(Config.get().getBitcoinUnit());
         feeAmountUnit.getSelectionModel().select(BitcoinUnit.BTC.equals(unit) ? 0 : 1);
-        fee.setTextFormatter(new CoinTextFormatter(Config.get().getUnitFormat(), feeAmountUnit.getValue()));
+        fee.setTextFormatter(createFeeFormatter(Config.get().getUnitFormat(), feeAmountUnit.getValue()));
         fee.textProperty().addListener(feeListener);
 
         feeAmountUnit.valueProperty().addListener((observable, oldValue, newValue) -> {
             Long value = getFeeValueSats(oldValue);
-            fee.setTextFormatter(new CoinTextFormatter(Config.get().getUnitFormat(), newValue));
+            fee.setTextFormatter(createFeeFormatter(Config.get().getUnitFormat(), newValue));
             if(value != null) {
                 setFeeValueSats(value);
             }
@@ -712,6 +715,7 @@ public class SendController extends WalletFormController implements Initializabl
 
     private static class WalletTransactionService extends Service<WalletTransaction> {
         private final Wallet wallet;
+        private final com.sparrowwallet.drongo.Coin coin;
         private final TransactionParameters params;
         private final BlockTransaction replacedTransaction;
         private final TxoFilter checkedFilter;
@@ -719,6 +723,8 @@ public class SendController extends WalletFormController implements Initializabl
 
         public WalletTransactionService(Wallet wallet, TransactionParameters params, BlockTransaction replacedTransaction, TxoFilter checkedFilter) {
             this.wallet = wallet;
+            //Read here, on the UI thread: the worker has no coin of its own to fall back on
+            this.coin = wallet.getCoin();
             this.params = params;
             this.replacedTransaction = replacedTransaction;
             this.checkedFilter = checkedFilter;
@@ -728,46 +734,9 @@ public class SendController extends WalletFormController implements Initializabl
         protected Task<WalletTransaction> createTask() {
             return new Task<>() {
                 protected WalletTransaction call() throws InsufficientFundsException {
-                    try {
-                        return getWalletTransaction();
-                    } catch(InsufficientFundsException e) {
-                        if(e.getTargetValue() != null && replacedTransaction != null && wallet.isSafeToAddInputsOrOutputs(replacedTransaction)
-                                && params.utxoSelectors().size() == 1 && params.utxoSelectors().getFirst() instanceof PresetUtxoSelector presetUtxoSelector) {
-                            //Creating RBF transaction - include additional UTXOs if available to pay desired fee
-                            List<TxoFilter> filters = new ArrayList<>(params.txoFilters());
-                            filters.add(presetUtxoSelector.asExcludeTxoFilter());
-                            List<OutputGroup> outputGroups = wallet.getGroupedUtxos(filters, params.feeRate(), AppServices.getMinimumRelayFeeRate(), Config.get().isGroupByAddress())
-                                    .stream().filter(outputGroup -> outputGroup.getEffectiveValue() >= 0).collect(Collectors.toList());
-                            Collections.shuffle(outputGroups, SECURE_RANDOM);
-
-                            while(!outputGroups.isEmpty() && presetUtxoSelector.getPresetUtxos().stream().mapToLong(BlockTransactionHashIndex::getValue).sum() < e.getTargetValue()) {
-                                OutputGroup outputGroup = outputGroups.removeFirst();
-                                for(BlockTransactionHashIndex utxo : outputGroup.getUtxos()) {
-                                    presetUtxoSelector.getPresetUtxos().add(utxo);
-                                }
-                            }
-
-                            return getWalletTransaction();
-                        }
-
-                        throw e;
-                    }
-                }
-
-                private WalletTransaction getWalletTransaction() throws InsufficientFundsException {
-                    try {
-                        updateMessage("Selecting UTXOs...");
-                        return CheckedTxoFilter.preferChecked(checkedFilter, params.txoFilters(), filters -> wallet.createWalletTransaction(withFilters(params, filters)));
-                    } finally {
-                        updateMessage("");
-                    }
+                    return WalletTransactionBuild.build(coin, wallet, params, replacedTransaction, checkedFilter, this::updateMessage);
                 }
             };
-        }
-
-        private static TransactionParameters withFilters(TransactionParameters p, List<TxoFilter> filters) {
-            return new TransactionParameters(p.utxoSelectors(), filters, p.payments(), p.opReturns(), p.excludedChangeNodes(), p.feeRate(), p.longTermFeeRate(),
-                    p.minRelayFeeRate(), p.fee(), p.currentBlockHeight(), p.groupByAddress(), p.includeMempoolOutputs(), p.allowRbf(), p.feeEstimator());
         }
 
         public boolean isIgnoreResult() {
@@ -805,6 +774,14 @@ public class SendController extends WalletFormController implements Initializabl
         }
     }
 
+    private CoinTextFormatter createFeeFormatter(UnitFormat unitFormat, BitcoinUnit bitcoinUnit) {
+        return new CoinTextFormatter(unitFormat, bitcoinUnit, btcAmount -> {
+            feeAmountUnit.getSelectionModel().select(BitcoinUnit.BTC);
+            fee.setText(btcAmount);
+            fee.end();
+        });
+    }
+
     private Long getFeeValueSats() {
         return getFeeValueSats(feeAmountUnit.getSelectionModel().getSelectedItem());
     }
@@ -816,7 +793,7 @@ public class SendController extends WalletFormController implements Initializabl
     private Long getFeeValueSats(UnitFormat unitFormat, BitcoinUnit bitcoinUnit) {
         if(fee.getText() != null && !fee.getText().isEmpty()) {
             UnitFormat format = unitFormat == null ? UnitFormat.DOT : unitFormat;
-            double fieldValue = Double.parseDouble(fee.getText().replaceAll(Pattern.quote(format.getGroupingSeparator()), "").replaceAll(",", "."));
+            double fieldValue = Double.parseDouble(fee.getText().replaceAll(Pattern.quote(format.getGroupingSeparator()), "").replaceAll(Pattern.quote(format.getDecimalSeparator()), "."));
             return bitcoinUnit.getSatsValue(fieldValue);
         }
 
@@ -1123,7 +1100,6 @@ public class SendController extends WalletFormController implements Initializabl
                 controller.clear();
                 firstTab = false;
             } else {
-                EventManager.get().unregister(controller);
                 iterator.remove();
             }
         }
@@ -1131,6 +1107,7 @@ public class SendController extends WalletFormController implements Initializabl
         fee.textProperty().removeListener(feeListener);
         fee.setText("");
         fee.textProperty().addListener(feeListener);
+        feeAmountUnit.getSelectionModel().select(getBitcoinUnit(Config.get().getBitcoinUnit()));
 
         cpfpFeeRate.setVisible(false);
         fiatFeeAmount.setText("");
@@ -1437,8 +1414,9 @@ public class SendController extends WalletFormController implements Initializabl
         Wallet masterWallet = getWalletForm().getMasterWallet();
         Storage storage = AppServices.get().getOpenWallets().get(masterWallet);
         List<ScriptType> scriptTypes = PayNym.getSegwitScriptTypes();
+        String nymName = PayNym.getChildWalletNymName(masterWallet, externalPaymentCode, payNym);
         for(ScriptType childScriptType : scriptTypes) {
-            String label = (payNym == null ? externalPaymentCode.toAbbreviatedString() : payNym.nymName()) + " " + childScriptType.getName();
+            String label = nymName + " " + childScriptType.getName();
             Wallet addedWallet = masterWallet.addChildWallet(externalPaymentCode, childScriptType, label);
             if(!storage.isPersisted(addedWallet)) {
                 try {
@@ -1642,9 +1620,12 @@ public class SendController extends WalletFormController implements Initializabl
         transactionDiagram.update(transactionDiagram.getWalletTransaction());
         setEffectiveFeeRate(getWalletTransaction());
         setFeeRate(getFeeRate());
+        blockTargetFeeRatesChart.setUnitFormat(event.getUnitFormat());
+        mempoolSizeFeeRatesChart.update(getMempoolHistogram());
+        feeRange.refreshTickLabels();
         if(fee.getTextFormatter() instanceof CoinTextFormatter coinTextFormatter && coinTextFormatter.getUnitFormat() != event.getUnitFormat()) {
             Long value = getFeeValueSats(coinTextFormatter.getUnitFormat(), feeAmountUnit.getSelectionModel().getSelectedItem());
-            fee.setTextFormatter(new CoinTextFormatter(event.getUnitFormat(), feeAmountUnit.getValue()));
+            fee.setTextFormatter(createFeeFormatter(event.getUnitFormat(), feeAmountUnit.getValue()));
 
             if(value != null) {
                 setFeeValueSats(value);
