@@ -571,7 +571,7 @@ public class OrdClientParseTest {
         Assertions.assertDoesNotThrow(() -> OrdClient.checkChain(new Ord020Dialect(ORD_BASE), dogecoin, mainnet, Network.MAINNET, Coin.DOGECOIN, null));
         Assertions.assertThrows(IOException.class, () -> OrdClient.checkChain(new Ord020Dialect(ORD_BASE), new FixtureTransport(), mainnet, Network.MAINNET, Coin.PEPECOIN, null));
 
-        //Litecoin keeps its check by network name and asks nothing more (ordinalslite.com)
+        //Litecoin keeps its check by network name and asks nothing more (ordliteverse.com)
         FixtureTransport none = new FixtureTransport();
         Assertions.assertDoesNotThrow(() -> OrdClient.checkChain(new Ord020Dialect(ORD_BASE), none, mainnet, Network.MAINNET, Coin.LITECOIN, null));
         Assertions.assertTrue(none.asked.isEmpty());

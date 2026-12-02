@@ -8,10 +8,11 @@ import java.util.Locale;
 import java.util.Map;
 
 public final class OrdServer {
-    public static final String PUBLIC_MAINNET_URL = "https://ordinalslite.com";
+    public static final String PUBLIC_MAINNET_URL = "https://ordliteverse.com";
     private static final String NINTONDO_DOMAIN = ".nintondo.io";
 
-    //Public indexers: ord-litecoin at ordinalslite.com (mainnet only), and Nintondo's for Bellscoin, Dogecoin and
+    //Public indexers: ord-litecoin at ordliteverse.com (mainnet only; Litescribe's server, which answers the app where
+    //ordinalslite.com refuses it with HTTP 403 since November 2026), and Nintondo's for Bellscoin, Dogecoin and
     //Pepecoin, which follow inscriptions as they move (doge testnet answered with 502s, so it is left out). Junkcoin and
     //Luckycoin have none, and no Dingocoin coin carries an NFT; those coins offer Off and Custom.
     private static final Map<Coin, Map<Network, String>> PUBLIC_URLS = Map.of(
@@ -73,6 +74,16 @@ public final class OrdServer {
         } catch(IllegalArgumentException e) {
             return "";
         }
+    }
+
+    /**
+     * The page a browser opens for an inscription. The server the wallet reads from serves it, unless that server takes an access key
+     * (a browser cannot send one, and a key never goes in a URL) or there is no server at all (Built-in): then it is the coin's
+     * public explorer. Null when the coin has no public explorer either.
+     */
+    public static String explorerUrl(String serverUrl, boolean serverTakesAccessKey, Coin coin, Network network, String id) {
+        String base = serverUrl != null && !serverTakesAccessKey ? serverUrl : publicUrl(coin, network);
+        return base == null ? null : new OrdClient(base).explorerUrl(id);
     }
 
     public static boolean isOnion(String url) {

@@ -357,16 +357,20 @@ public class WalletForm {
         addReprovenNodes(currentWallet, previousWallet, historyChangedNodes);
 
         boolean changed = false;
-        if(!historyChangedNodes.isEmpty() || !nestedHistoryChangedNodes.isEmpty()) {
+        if(blockHeight != null && !blockHeight.equals(previousWallet.getStoredBlockHeight())) {
+            Platform.runLater(() -> EventManager.get().post(new WalletBlockHeightChangedEvent(currentWallet, blockHeight)));
+            changed = true;
+        }
+
+        //sparrow-ltc posts the history event on every new block, which is what keeps an MWEB wallet's confirmations current. Kept for an
+        //MWEB wallet only: for every other wallet the event also starts the inscription check and rebuilds an open Send draft, which
+        //belong to a change of history, not to each block
+        boolean newBlockForMweb = changed && currentWallet.getScriptType() == com.sparrowwallet.drongo.protocol.ScriptType.MWEB;
+        if(!historyChangedNodes.isEmpty() || !nestedHistoryChangedNodes.isEmpty() || newBlockForMweb) {
             Platform.runLater(() -> EventManager.get().post(new WalletHistoryChangedEvent(currentWallet, storage, historyChangedNodes, nestedHistoryChangedNodes)));
             if(!historyChangedNodes.isEmpty()) {
                 changed = true;
             }
-        }
-
-        if(blockHeight != null && !blockHeight.equals(previousWallet.getStoredBlockHeight())) {
-            Platform.runLater(() -> EventManager.get().post(new WalletBlockHeightChangedEvent(currentWallet, blockHeight)));
-            changed = true;
         }
 
         if(changed) {

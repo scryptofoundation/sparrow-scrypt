@@ -1341,6 +1341,8 @@ public class ElectrumServer {
             demoteReferences(nodeTransactionMap, refusedNow);
         }
 
+        //sparrow-ltc also returns here for an MWEB wallet, whose confirmations come from mwebd and cannot be proven by this server. Not taken
+        //yet: it belongs with the decision to verify Litecoin at all (this is not reached while verification is off on every coin)
         if(toProve.isEmpty()) {
             return Collections.emptyMap();
         }
@@ -2947,7 +2949,7 @@ public class ElectrumServer {
     public Sha256Hash broadcastTransactionPrivately(Transaction transaction) throws ServerException {
         //If Tor proxy is configured, try all external broadcast sources in random order before falling back to connected Electrum server
         if(AppServices.isUsingProxy()) {
-            List<BroadcastSource> broadcastSources = Arrays.stream(BroadcastSource.values()).filter(src -> src.getSupportedNetworks().contains(Network.get())).collect(Collectors.toList());
+            List<BroadcastSource> broadcastSources = new ArrayList<>(BroadcastSource.forChain(com.sparrowwallet.drongo.Coin.get(), Network.get()));
             Sha256Hash txid = null;
             for(int i = 1; !broadcastSources.isEmpty(); i++) {
                 BroadcastSource broadcastSource = broadcastSources.remove(new Random().nextInt(broadcastSources.size()));

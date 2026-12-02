@@ -106,11 +106,7 @@ public class TransactionController implements Initializable {
         }
     }
 
-    private TreeItem<TransactionForm> buildTxTree() {
-        HeadersForm headersForm = new HeadersForm(txdata);
-        TreeItem<TransactionForm> rootItem = new TreeItem<>(headersForm);
-        rootItem.setExpanded(true);
-
+    private void buildTxTree(TreeItem<TransactionForm> rootItem) {
         InputsForm inputsForm = new InputsForm(txdata);
         TreeItem<TransactionForm> inputsItem = new TreeItem<>(inputsForm);
         inputsItem.setExpanded(true);
@@ -151,9 +147,9 @@ public class TransactionController implements Initializable {
             }
         }
 
+        rootItem.getChildren().clear();
         rootItem.getChildren().add(inputsItem);
         rootItem.getChildren().add(outputsItem);
-        return rootItem;
     }
 
     private void initializeTxTree() {
@@ -164,7 +160,12 @@ public class TransactionController implements Initializable {
             }
         });
 
-        txtree.setRoot(buildTxTree());
+        HeadersForm headersForm = new HeadersForm(txdata);
+        TreeItem<TransactionForm> rootItem = new TreeItem<>(headersForm);
+        rootItem.setExpanded(true);
+
+        buildTxTree(rootItem);
+        txtree.setRoot(rootItem);
 
         txtree.setCellFactory(tc -> new TreeCell<>() {
             @Override
@@ -193,14 +194,14 @@ public class TransactionController implements Initializable {
                         label.setTooltip(tooltip);
                     }
 
-                    if(form.getSigningWallet() != null) {
-                        setOnDragDetected(null);
-                        setOnDragOver(null);
-                        setOnDragDropped(null);
-                    } else if(form.isEditable()) {
+                    if(form.getSigningWallet() == null && form.isEditable()) {
                         setOnDragDetected(event -> dragDetected(event, this));
                         setOnDragOver(event -> dragOver(event, this));
                         setOnDragDropped(event -> drop(event, this));
+                    } else {
+                        setOnDragDetected(null);
+                        setOnDragOver(null);
+                        setOnDragDropped(null);
                     }
                 }
             }
@@ -229,6 +230,7 @@ public class TransactionController implements Initializable {
         });
 
         txtree.getSelectionModel().selectedItemProperty().addListener((observable, old_val, selectedItem) -> {
+            //Rebuilding the tree under its root clears the selection where an input or output was selected
             if(selectedItem == null) return;
             TransactionForm transactionForm = selectedItem.getValue();
             if(transactionForm instanceof PageForm) {
@@ -522,7 +524,9 @@ public class TransactionController implements Initializable {
                 } else if(openWalletOutputScripts.get(output.getScript()) != null) {
                     WalletNode walletNode = openWalletOutputScripts.get(output.getScript());
                     if(walletNode != null) {
-                        Set<BlockTransactionHash> references = walletNode.getTransactionOutputs().stream().flatMap(txo -> txo.isSpent() ? Stream.of(txo.getSpentBy()) : Stream.empty()).collect(Collectors.toCollection(TreeSet::new));
+                        Set<BlockTransactionHash> references = walletNode.getTransactionOutputs().stream()
+                                .flatMap(txo -> txo.isSpent() ? Stream.of(txo.getSpentBy()) : Stream.empty())
+                                .collect(Collectors.toCollection(() -> new TreeSet<>(Comparator.comparing(BlockTransactionHash::getHash))));
                         blockTransactionHashes.set(i, references);
                         for(BlockTransactionHash reference : references) {
                             BlockTransaction blkTx = walletNode.getWallet().getWalletTransaction(reference.getHash());
@@ -631,10 +635,18 @@ public class TransactionController implements Initializable {
         }
 
         PSBT psbt = getPSBT();
+        //A PSBTv0 provides the transaction shown, so moving an item in the PSBT has already moved it there
+        boolean sharedTransaction = psbt.getTransaction() == getTransaction();
         if(draggedItem.getValue() instanceof InputForm) {
             psbt.moveInput(fromIndex, toIndex);
+            if(!sharedTransaction) {
+                getTransaction().moveInput(fromIndex, toIndex);
+            }
         } else if(draggedItem.getValue() instanceof OutputForm) {
             psbt.moveOutput(fromIndex, toIndex);
+            if(!sharedTransaction) {
+                getTransaction().moveOutput(fromIndex, toIndex);
+            }
         }
 
         for(int i = 0; i < draggedItem.getParent().getChildren().size(); i++) {
@@ -643,7 +655,6 @@ public class TransactionController implements Initializable {
             }
         }
 
-        txdata.setTransaction(psbt.getTransaction());
         txtree.getSelectionModel().select(draggedItem);
         event.setDropCompleted(true);
 
@@ -755,8 +766,8 @@ public class TransactionController implements Initializable {
         if(event.getPsbt().equals(getPSBT())) {
             txhex.setTransaction(getTransaction());
             highlightTxHex();
-            txtree.setRoot(buildTxTree());
-            txtree.getSelectionModel().select(txtree.getRoot());
+            buildTxTree(txtree.getRoot());
+            txtree.refresh();
         }
     }
 
@@ -786,6 +797,27 @@ public class TransactionController implements Initializable {
     public void openWallets(OpenWalletsEvent event) {
         if(!transactionsFetched) {
             fetchTransactions();
+        }
+    }
+
+    @Subscribe
+    public void psbtCombined(PSBTCombinedEvent event) {
+        if(event.getPsbt() == getPSBT()) {
+            boolean sequencesChanged = txdata.updateInputSequences();
+            if(txdata.updateOutputScripts()) {
+                EventManager.get().post(new TransactionOutputsChangedEvent(getTransaction()));
+            } else if(sequencesChanged) {
+                EventManager.get().post(new TransactionChangedEvent(getTransaction()));
+            }
+
+            txtree.refresh();
+        }
+    }
+
+    @Subscribe
+    public void psbtFinalized(PSBTFinalizedEvent event) {
+        if(event.getPsbt() == getPSBT()) {
+            txtree.refresh();
         }
     }
 

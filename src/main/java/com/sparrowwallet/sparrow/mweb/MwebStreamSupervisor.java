@@ -2,6 +2,7 @@ package com.sparrowwallet.sparrow.mweb;
 
 import com.google.common.eventbus.Subscribe;
 import com.google.protobuf.ByteString;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
@@ -70,6 +71,16 @@ public class MwebStreamSupervisor {
         wallets.put(wallet, startStream(wallet, storage));
     }
 
+    /** An address mwebd reports, read under the given coin: the calling thread (a gRPC one) has none of its own. */
+    static Address readAddress(Coin coin, String address) throws InvalidAddressException {
+        Coin previousCoin = Coin.beginScope(coin);
+        try {
+            return Address.fromString(address);
+        } finally {
+            Coin.endScope(previousCoin);
+        }
+    }
+
     private Context.CancellableContext startStream(Wallet wallet, Storage storage) {
         Keystore keystore = wallet.getKeystores().getFirst();
         int height = 0;
@@ -80,6 +91,10 @@ public class MwebStreamSupervisor {
                 .setScanSecret(ByteString.copyFrom(keystore.getMwebScanPrivateKey().getPrivKeyBytes()))
                 .setFromHeight(Math.max(0, height - 100))
                 .build();
+
+        //The stream's answers arrive on a gRPC thread, which has no coin of its own, and are applied on the UI thread, where the
+        //focused tab may be another coin's. Both run under the coin of the wallet the stream is for
+        final Coin coin = wallet.getCoin();
 
         var context = Context.current().withCancellation();
         context.run(() -> stub.utxos(request, new StreamObserver<>() {
@@ -98,7 +113,7 @@ public class MwebStreamSupervisor {
             public void onNext(Utxo utxo) {
                 Address address;
                 try {
-                    address = Address.fromString(utxo.getAddress());
+                    address = readAddress(coin, utxo.getAddress());
                 } catch (InvalidAddressException _) {
                     return;
                 }
@@ -106,6 +121,17 @@ public class MwebStreamSupervisor {
                 var outputId = Sha256Hash.wrap(utxo.getOutputId());
 
                 Platform.runLater(() -> {
+                    Coin previousCoin = Coin.beginScope(coin);
+                    try {
+                        apply(utxo, address, outputId);
+                    } finally {
+                        Coin.endScope(previousCoin);
+                    }
+                });
+            }
+
+            private void apply(Utxo utxo, Address address, Sha256Hash outputId) {
+                {
                     var addressNode = getAddressNode(address);
                     if (addressNode == null) return;
 
@@ -177,7 +203,7 @@ public class MwebStreamSupervisor {
                     EventManager.get().post(new WalletHistoryChangedEvent(wallet, storage, changedNodes.keySet().stream().toList(), List.of()));
                     EventManager.get().post(new WalletNodeHistoryChangedEvent(ElectrumServer.getScriptHash(addressNode)));
                     EventManager.get().post(new WalletDataChangedEvent(wallet));
-                });
+                }
             }
 
             private void addOrReplaceTxo(Set<BlockTransactionHashIndex> txos, BlockTransactionHashIndex newTxo) {

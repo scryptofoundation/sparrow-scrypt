@@ -16,9 +16,11 @@ import com.sparrowwallet.sparrow.event.StatusEvent;
 import com.sparrowwallet.sparrow.event.WalletHistoryChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletPendingMintsChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletUtxoStatusChangedEvent;
+import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.sparrow.net.ord.OrdClient;
 import com.sparrowwallet.sparrow.net.ord.OrdInscription;
 import com.sparrowwallet.sparrow.net.ord.OrdOutput;
+import com.sparrowwallet.sparrow.net.ord.OrdServer;
 import com.sparrowwallet.sparrow.net.ord.RuneBalance;
 import com.sparrowwallet.sparrow.settings.SettingsDialog;
 import com.sparrowwallet.sparrow.settings.SettingsGroup;
@@ -548,9 +550,12 @@ public class CollectiblesController extends WalletFormController implements Init
                 addDetail("Note", loaded.error());
             }
 
-            if(holding.serverUrl() != null) {
-                Hyperlink explorer = new Hyperlink("Open in explorer");
-                explorer.setOnAction(event -> AppServices.get().getApplication().getHostServices().showDocument(new OrdClient(holding.serverUrl()).explorerUrl(id)));
+            //Named by its host, so it is clear which site the browser is about to tell which inscription was looked at
+            String page = OrdServer.explorerUrl(holding.serverUrl(), holding.serverUrl() != null && OrdClient.takesAccessKey(holding.serverUrl()),
+                    holding.wallet().getCoin(), Network.get(), id);
+            if(page != null) {
+                Hyperlink explorer = new Hyperlink("Open on " + java.net.URI.create(page).getHost());
+                explorer.setOnAction(event -> AppServices.get().getApplication().getHostServices().showDocument(page));
                 detailPane.getChildren().add(explorer);
             }
             if((inscription != null && inscription.satpoint() != null) || holding.serverUrl() == null) {

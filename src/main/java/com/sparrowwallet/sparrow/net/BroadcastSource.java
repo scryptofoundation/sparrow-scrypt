@@ -120,6 +120,15 @@ public enum BroadcastSource {
 
     public abstract List<Network> getSupportedNetworks();
 
+    /**
+     * The services a transaction of the given chain can be posted to. Every service here is a Bitcoin explorer, so there are
+     * none for any coin of this app: posting a Litecoin or Dogecoin transaction to them only shows it to a third party that
+     * cannot relay it.
+     */
+    public static List<BroadcastSource> forChain(com.sparrowwallet.drongo.Coin coin, Network network) {
+        return List.of();
+    }
+
     protected abstract URL getURL(HostAndPort proxy) throws MalformedURLException, URISyntaxException;
 
     public Sha256Hash postTransactionData(String data) throws BroadcastException {

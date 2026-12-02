@@ -12,8 +12,8 @@ public class OrdServerTest {
     }
 
     @Test
-    public void publicOnMainnetIsOrdinalsLite() {
-        Assertions.assertEquals("https://ordinalslite.com", OrdServer.resolveUrl(InscriptionServerMode.PUBLIC, null, Network.MAINNET));
+    public void publicOnMainnetIsOrdLiteverse() {
+        Assertions.assertEquals("https://ordliteverse.com", OrdServer.resolveUrl(InscriptionServerMode.PUBLIC, null, Network.MAINNET));
     }
 
     @Test
@@ -39,7 +39,7 @@ public class OrdServerTest {
     /** Bellscoin, Dogecoin and Pepecoin use Nintondo's indexer, which follows inscriptions as they move. */
     @Test
     public void publicServerPerCoin() {
-        Assertions.assertEquals("https://ordinalslite.com", OrdServer.publicUrl(Coin.LITECOIN, Network.MAINNET));
+        Assertions.assertEquals("https://ordliteverse.com", OrdServer.publicUrl(Coin.LITECOIN, Network.MAINNET));
         Assertions.assertEquals("https://bells-mainnet-api.nintondo.io", OrdServer.publicUrl(Coin.BELLSCOIN, Network.MAINNET));
         Assertions.assertEquals("https://bells-testnet-api.nintondo.io", OrdServer.publicUrl(Coin.BELLSCOIN, Network.TESTNET));
         Assertions.assertEquals("https://doge-mainnet-api.nintondo.io", OrdServer.publicUrl(Coin.DOGECOIN, Network.MAINNET));
@@ -51,7 +51,26 @@ public class OrdServerTest {
         Assertions.assertNull(OrdServer.publicUrl(Coin.DINGOCOIN, Network.MAINNET));
         Assertions.assertEquals("https://doge-mainnet-api.nintondo.io", OrdServer.resolveUrl(InscriptionServerMode.PUBLIC, null, Coin.DOGECOIN, Network.MAINNET));
         Assertions.assertTrue(OrdServer.isNintondo("https://pepe-mainnet-api.nintondo.io"));
-        Assertions.assertFalse(OrdServer.isNintondo("https://ordinalslite.com"));
+        Assertions.assertFalse(OrdServer.isNintondo("https://ordliteverse.com"));
+    }
+
+    private static final String ID = "3b6fb513db37f827cea7c89085a41605ed2776e42e71348156bec9739d3b6c64i0";
+
+    /** Built-in asks no server, so the page is the coin's public explorer; a coin without one has no page to open. */
+    @Test
+    public void builtInOpensTheCoinsPublicExplorer() {
+        Assertions.assertEquals("https://ordliteverse.com/inscription/" + ID, OrdServer.explorerUrl(null, false, Coin.LITECOIN, Network.MAINNET, ID));
+        Assertions.assertEquals("https://nintondo.io/doge/inscriptions/" + ID, OrdServer.explorerUrl(null, false, Coin.DOGECOIN, Network.MAINNET, ID));
+        Assertions.assertNull(OrdServer.explorerUrl(null, false, Coin.JUNKCOIN, Network.MAINNET, ID));
+        Assertions.assertNull(OrdServer.explorerUrl(null, false, Coin.LITECOIN, Network.REGTEST, ID));
+    }
+
+    /** Your own server serves the page itself, unless it takes an access key: a browser has no way to send one. */
+    @Test
+    public void ownServerOpensItsOwnPageUnlessItTakesAnAccessKey() {
+        Assertions.assertEquals("https://ord.example/inscription/" + ID, OrdServer.explorerUrl("https://ord.example", false, Coin.LITECOIN, Network.MAINNET, ID));
+        Assertions.assertEquals("https://ordliteverse.com/inscription/" + ID, OrdServer.explorerUrl("https://ord.example", true, Coin.LITECOIN, Network.MAINNET, ID));
+        Assertions.assertNull(OrdServer.explorerUrl("https://ord.example", true, Coin.JUNKCOIN, Network.MAINNET, ID));
     }
 
     @Test

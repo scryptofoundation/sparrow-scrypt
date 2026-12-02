@@ -16,6 +16,16 @@ public class BroadcastFallbackTest {
         assertFalse(ElectrumServer.isMwebBroadcastFallback(Coin.LITECOIN, false));
     }
 
+    /** With a proxy set, upstream posts a transaction to Bitcoin explorers first. None of them takes a transaction of these chains. */
+    @Test
+    public void noCoinsTransactionIsPostedToABitcoinExplorer() {
+        for(Coin coin : Coin.values()) {
+            for(com.sparrowwallet.drongo.Network network : com.sparrowwallet.drongo.Network.values()) {
+                assertTrue(BroadcastSource.forChain(coin, network).isEmpty(), coin + " " + network);
+            }
+        }
+    }
+
     @Test
     public void otherCoinsNeverFallBackToMweb() {
         for(Coin coin : Coin.values()) {

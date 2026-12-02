@@ -1071,6 +1071,8 @@ public class PaymentController extends WalletFormController implements Initializ
 
     private void setPayToFromQRImage(File file) {
         try {
+            //ImageIO picks the reader for a dropped file. The WebP decoder is not among its choices: it is for inscription previews only
+            com.sparrowwallet.sparrow.wallet.collectibles.InscriptionPreview.keepWebpDecoderToInscriptions();
             BufferedImage bufferedImage = ImageIO.read(file);
             if(bufferedImage == null) {
                 showErrorDialog("Invalid image", "Could not read an image from the dropped file. Drop an image (PNG, JPG etc.) containing a QR code.");

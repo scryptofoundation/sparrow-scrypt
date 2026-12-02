@@ -51,7 +51,7 @@ public class OutputForm extends IndexedTransactionForm {
     @Override
     public Address getAddress() {
         if(getTransactionOutput() != null) {
-            return getTransactionOutput().getScript().getToAddress();
+            return getDisplayAddress(getTransactionOutput());
         }
 
         return null;

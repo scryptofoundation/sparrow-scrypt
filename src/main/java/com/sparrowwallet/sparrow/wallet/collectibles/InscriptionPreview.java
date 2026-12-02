@@ -1,10 +1,13 @@
 package com.sparrowwallet.sparrow.wallet.collectibles;
 
+import javafx.application.Platform;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Label;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.image.PixelFormat;
+import javafx.scene.image.WritableImage;
 import javafx.scene.layout.StackPane;
 
 import java.io.ByteArrayInputStream;
@@ -19,8 +22,9 @@ import java.util.Optional;
 
 /**
  * Turns inscription content into something safe to show. Images are recognised by their bytes, not the declared
- * type, and decoded only when their header declares a modest size (a small file can declare a huge canvas). Text is
- * shown as plain text. Everything else, HTML and SVG included, is a placeholder: nothing is ever executed.
+ * type, and decoded only when their header declares a modest size (a small file can declare a huge canvas). WebP,
+ * which JavaFX does not read, goes through {@link InscriptionWebp}. Text is shown as plain text. Everything else,
+ * HTML and SVG included, is a placeholder: nothing is ever executed.
  */
 public final class InscriptionPreview {
     public static final int MAX_SIDE = 4096;
@@ -34,6 +38,7 @@ public final class InscriptionPreview {
         }
     });
     public static final int MAX_TEXT_CHARS = 20_000;
+    private static final double WEBP_SCALE = 2;
 
     public enum Kind { IMAGE, TEXT, PLACEHOLDER }
 
@@ -41,7 +46,7 @@ public final class InscriptionPreview {
     }
 
     public static Kind kind(String contentType, byte[] bytes) {
-        if(isPng(bytes) || isJpeg(bytes) || isGif(bytes) || isBmp(bytes)) {
+        if(isPng(bytes) || isJpeg(bytes) || isGif(bytes) || isBmp(bytes) || InscriptionWebp.size(bytes).isPresent()) {
             return Kind.IMAGE;
         }
         String type = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).split(";")[0].trim();
@@ -69,6 +74,9 @@ public final class InscriptionPreview {
             }
             if(isJpeg(bytes)) {
                 return jpegDimensions(bytes);
+            }
+            if(InscriptionWebp.isWebp(bytes)) {
+                return InscriptionWebp.size(bytes);
             }
         } catch(RuntimeException e) {
             return Optional.empty();
@@ -113,8 +121,12 @@ public final class InscriptionPreview {
         }
         int width = dimensions.get()[0];
         int height = dimensions.get()[1];
-        //Every frame of an animated GIF is decoded up front, so the budget covers all of them
+        //Every frame of an animated GIF is decoded up front, so the budget covers all of them. Of a WebP only the first frame is drawn
         long frames = isGif(bytes) ? Math.max(1, countGifFrames(bytes)) : 1;
+        return withinLimits(width, height, frames);
+    }
+
+    static boolean withinLimits(int width, int height, long frames) {
         return width > 0 && height > 0 && width <= MAX_SIDE && height <= MAX_SIDE && (long)width * height * frames <= MAX_PIXELS;
     }
 
@@ -180,6 +192,9 @@ public final class InscriptionPreview {
         }
         String cacheKey = key == null ? null : key + "@" + size;
         Image image = cacheKey == null ? null : images.get(cacheKey);
+        if(image == null && InscriptionWebp.isWebp(bytes)) {
+            return webp(cacheKey, bytes, size);
+        }
         if(image == null) {
             //Decoded at display size, so the full-resolution pixels are not kept
             image = new Image(new ByteArrayInputStream(bytes), size, size, true, true);
@@ -190,23 +205,61 @@ public final class InscriptionPreview {
         if(image.isError()) {
             return Optional.empty();
         }
+        return Optional.of(frame(view(image, size), size));
+    }
+
+    /**
+     * JavaFX reads no WebP, so {@link InscriptionWebp} draws it, off this thread: the frame is handed back empty and takes the picture
+     * when it is ready, or says that it could not be drawn. Kept at twice the display size, which is what a scaled screen shows.
+     */
+    private static Optional<Node> webp(String cacheKey, byte[] bytes, double size) {
+        Optional<InscriptionWebp.Still> still = InscriptionWebp.still(bytes);
+        if(still.isEmpty()) {
+            return Optional.empty();
+        }
+        StackPane pane = frame(placeholderLabel("", size), size);
+        InscriptionWebp.draw(still.get(), (int)Math.ceil(size * WEBP_SCALE)).whenComplete((pixels, error) -> Platform.runLater(() -> {
+            if(pixels == null) {
+                pane.getChildren().setAll(placeholderLabel("Picture could not be drawn", size));
+                return;
+            }
+            WritableImage drawn = new WritableImage(pixels.width(), pixels.height());
+            drawn.getPixelWriter().setPixels(0, 0, pixels.width(), pixels.height(), PixelFormat.getIntArgbInstance(), pixels.argb(), 0, pixels.width());
+            if(cacheKey != null) {
+                images.put(cacheKey, drawn);
+            }
+            pane.getChildren().setAll(view(drawn, size));
+        }));
+        return Optional.of(pane);
+    }
+
+    private static ImageView view(Image image, double size) {
         ImageView view = new ImageView(image);
         view.setPreserveRatio(true);
         view.setFitWidth(size);
         view.setFitHeight(size);
         view.setSmooth(image.getWidth() > size);
-        return Optional.of(frame(view, size));
+        return view;
+    }
+
+    /** For code elsewhere that is about to let ImageIO choose a reader for a file: see {@link InscriptionWebp#keepOutOfImageIo()}. */
+    public static void keepWebpDecoderToInscriptions() {
+        InscriptionWebp.keepOutOfImageIo();
     }
 
     public static Node placeholder(String text, double size) {
+        return frame(placeholderLabel(text, size), size);
+    }
+
+    private static Label placeholderLabel(String text, double size) {
         Label label = new Label(text);
         label.setWrapText(true);
         label.setMaxWidth(size - 8);
         label.getStyleClass().add("inscription-placeholder");
-        return frame(label, size);
+        return label;
     }
 
-    private static Node frame(Node content, double size) {
+    private static StackPane frame(Node content, double size) {
         StackPane pane = new StackPane(content);
         pane.setMinSize(size, size);
         pane.setPrefSize(size, size);

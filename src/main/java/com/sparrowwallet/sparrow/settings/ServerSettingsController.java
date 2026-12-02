@@ -69,6 +69,9 @@ public class ServerSettingsController extends SettingsDetailController {
     private static final Server SCAN_QR_SERVER = new Server("ssl://localhost", "Scan QR...");
 
     @FXML
+    private Button serversInUse;
+
+    @FXML
     private ToggleGroup serverTypeToggleGroup;
 
     @FXML
@@ -829,12 +832,13 @@ public class ServerSettingsController extends SettingsDetailController {
         testResults.requestFocus();
     }
 
-    //Inscription checks are per coin. Public is the coin's public indexer where one exists (ordinalslite.com for
+    //Inscription checks are per coin. Public is the coin's public indexer where one exists (ordliteverse.com for
     //Litecoin mainnet, Nintondo for Bellscoin, Dogecoin and Pepecoin), Your own the user's indexer, Built-in the app's
     //on-chain tracker alone (it also checks the others).
     private void initializeInscriptions(Config config) {
         inscriptionsForm.managedProperty().bind(inscriptionsForm.visibleProperty());
         inscriptionsForm.setVisible(true);
+        serversInUse.setOnAction(event -> showServersInUse(config));
 
         String publicUrl = OrdServer.publicUrl(Coin.get(), Network.get());
         inscriptionsPublicField.managedProperty().bind(inscriptionsPublicField.visibleProperty());
@@ -864,11 +868,6 @@ public class ServerSettingsController extends SettingsDetailController {
                 return;
             }
             InscriptionServerMode selected = (InscriptionServerMode)newValue.getUserData();
-            if(selected == InscriptionServerMode.PUBLIC && !config.isInscriptionPublicWarningShown()) {
-                AppServices.showWarningDialog("Public inscriptions server", inscriptionsPublicHost.getText() + " will see the outputs of every " +
-                        Coin.get().getCapitalizedName() + " wallet you open, which can link them together. Run your own indexer and choose Your own, or choose Built-in, to avoid this.");
-                config.setInscriptionPublicWarningShown();
-            }
             showInscriptionFields(selected);
             saveInscriptionServer(config, selected);
         });
@@ -889,6 +888,22 @@ public class ServerSettingsController extends SettingsDetailController {
         inscriptionsUrl.textProperty().addListener((observable, oldValue, typed) ->
                 inscriptionsAccessKey.setText(inscriptionsKeyEntry.shownFor(urlHost(OrdServer.customUrlToSave(typed, Network.get())), inscriptionsAccessKey.getText())));
         inscriptionsAccessKey.setOnAction(event -> saveInscriptionServer(config, InscriptionServerMode.CUSTOM));
+    }
+
+    /** Which server each feature of the coin shown asks, as saved now. */
+    private void showServersInUse(Config config) {
+        Coin coin = Coin.get();
+        Network network = Network.get();
+        Server walletServer = config.getServer();
+        com.sparrowwallet.sparrow.net.FeeRatesSource feeRates = config.getFeeRatesSource();
+        com.sparrowwallet.sparrow.net.ExchangeSource exchange = config.getExchangeSource();
+        Server explorer = config.isBlockExplorerDisabled() ? null : config.getBlockExplorer();
+        List<com.sparrowwallet.sparrow.net.ServersInUse.Row> rows = com.sparrowwallet.sparrow.net.ServersInUse.rows(coin, network,
+                walletServer == null ? null : walletServer.getHost(), config.getServerType(), config.getInscriptionServerUrl(), config.getInscriptionServerMode(),
+                feeRates != null && feeRates.isExternal() && feeRates.supportsNetwork(network) ? feeRates.getName() : null,
+                exchange == null || exchange == com.sparrowwallet.sparrow.net.ExchangeSource.NONE ? null : exchange.getName(),
+                explorer == null ? null : explorer.getHost(), config.isUseProxy() || AppServices.isTorRunning());
+        AppServices.showAlertDialog("Servers in use for " + coin.getCapitalizedName(), com.sparrowwallet.sparrow.net.ServersInUse.text(rows), Alert.AlertType.INFORMATION, ButtonType.OK);
     }
 
     /** Saves the key field's key for the host of url (the one being applied); whether the stored key changed. */

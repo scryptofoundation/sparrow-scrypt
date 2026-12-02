@@ -111,6 +111,12 @@ public class OrdClient {
         }
     }
 
+    /** Whether requests to this server carry an access key, which a browser opening one of its pages could not send. */
+    public static boolean takesAccessKey(String baseUrl) {
+        String accessKey = accessKeyFor(baseUrl);
+        return accessKey != null && !accessKey.isBlank();
+    }
+
     /** Whether a Jetty client checks a server's certificate chain against the trust store and its host name. */
     static boolean verifiesCertificates(org.eclipse.jetty.util.ssl.SslContextFactory sslContextFactory) {
         return sslContextFactory != null && !sslContextFactory.isTrustAll() && "HTTPS".equalsIgnoreCase(sslContextFactory.getEndpointIdentificationAlgorithm());
@@ -225,7 +231,7 @@ public class OrdClient {
 
     /**
      * Picks the dialect from the server's URL and its /status answer: Nintondo's hosts by name, a JSON status naming
-     * a chain is ord 0.20 (ordinalslite and ord-litecoin), a bare OK is ord 0.5 (ord-junkcoin).
+     * a chain is ord 0.20 (ord-litecoin, as at ordliteverse.com), a bare OK is ord 0.5 (ord-junkcoin).
      */
     static OrdDialect detect(String url, String statusBody) throws IOException {
         return detect(url, statusBody, null);

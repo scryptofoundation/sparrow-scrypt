@@ -85,7 +85,7 @@ public class FinalizePsbtOfAnotherCoinTest {
             TransactionParameters params = new TransactionParameters(List.of(new PriorityUtxoSelector(HEIGHT + 6)), Collections.emptyList(),
                     List.of(new Payment(new P2PKHAddress(Utils.hexToBytes("cc00000000000000000000000000000000000033")), "test", 2_000_000_000L, false)),
                     Collections.emptyList(), Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, HEIGHT + 6, false, false, true,
-                    (w, utxos, outputs, vSize, rate) -> 0L);
+                    (w, utxos, outputs, rate, standardFee) -> standardFee);
             PSBT psbt = wallet.createWalletTransaction(params).createPSBT();
             wallet.sign(psbt);
             Assertions.assertTrue(psbt.isSigned());

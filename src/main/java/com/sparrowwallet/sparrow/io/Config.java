@@ -632,7 +632,6 @@ public class Config {
     private static class InscriptionSettings {
         private InscriptionServerMode mode;
         private String customUrl;
-        private boolean publicWarningShown;
     }
 
     private InscriptionSettings inscriptionSettings() {
@@ -695,16 +694,6 @@ public class Config {
         } else {
             accessKeys.put(host.toLowerCase(Locale.ROOT), key.strip());
         }
-        flush();
-    }
-
-    public boolean isInscriptionPublicWarningShown() {
-        InscriptionSettings settings = inscriptionSettings();
-        return settings != null && settings.publicWarningShown;
-    }
-
-    public void setInscriptionPublicWarningShown() {
-        editInscriptionSettings().publicWarningShown = true;
         flush();
     }
 

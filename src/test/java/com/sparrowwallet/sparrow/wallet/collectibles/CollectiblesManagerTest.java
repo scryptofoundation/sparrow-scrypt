@@ -179,13 +179,4 @@ public class CollectiblesManagerTest {
         Map<String, com.sparrowwallet.drongo.protocol.Sha256Hash> blocks = CollectiblesManager.confirmingBlocks(txs, height -> height == 10 ? header : null);
         Assertions.assertEquals(Map.of(a.toString(), header), blocks);
     }
-
-    /** Review I6: the public indexer's privacy warning shows once, also when Public is only the default. */
-    @Test
-    public void publicNoticeOnce() {
-        Assertions.assertTrue(CollectiblesManager.needsPublicNotice(com.sparrowwallet.drongo.wallet.InscriptionCheck.Source.PUBLIC, false));
-        Assertions.assertFalse(CollectiblesManager.needsPublicNotice(com.sparrowwallet.drongo.wallet.InscriptionCheck.Source.PUBLIC, true));
-        Assertions.assertFalse(CollectiblesManager.needsPublicNotice(com.sparrowwallet.drongo.wallet.InscriptionCheck.Source.YOUR_OWN, false));
-        Assertions.assertFalse(CollectiblesManager.needsPublicNotice(null, false));
-    }
 }

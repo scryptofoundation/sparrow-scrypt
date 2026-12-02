@@ -2798,8 +2798,8 @@ public class AppController implements Initializable {
 
         if(currentPsbt != null && psbt != null && currentPsbt.matches(psbt)) {
             return true;
-        } else if(currentTransaction.getTxId().equals(transaction.getTxId())) {
-            if(currentTransaction.getWTxId().equals(transaction.getWTxId())) {
+        } else if(currentTransaction.calculateTxId(false).equals(transaction.calculateTxId(false))) {
+            if(currentTransaction.calculateTxId(currentTransaction.isSegwit()).equals(transaction.calculateTxId(transaction.isSegwit()))) {
                 return true;
             } else if(currentPsbt == null) {
                 AppServices.showWarningDialog("Suspicious Transaction",
@@ -3467,7 +3467,8 @@ public class AppController implements Initializable {
                     com.sparrowwallet.drongo.Coin.set(transactionCoin);
                     EventManager.get().post(new ActiveCoinChangedEvent(transactionCoin));
                 }
-                if(transactionTabData.getPsbt() == null || !transactionTabData.getPsbt().getTransaction().getTxId().equals(transactionTabData.getTransaction().getTxId())) {
+                Transaction transaction = transactionTabData.getTransaction();
+                if(transactionTabData.getPsbt() == null || transaction.hasScriptSigs() || transaction.hasWitnesses()) {
                     saveTransaction.setVisible(true);
                     saveTransaction.setDisable(false);
                 } else {

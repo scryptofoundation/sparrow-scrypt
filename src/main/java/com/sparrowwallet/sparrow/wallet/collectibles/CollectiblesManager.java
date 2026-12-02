@@ -334,28 +334,6 @@ public class CollectiblesManager {
             if(error != null || chainProblem != null) {
                 notice = (indexerSource == InscriptionCheck.Source.PUBLIC ? "Public" : "Your own") + " indexer unreachable, checking on-chain";
             }
-            boolean warned;
-            Coin scoped = Coin.beginScope(coin);
-            try {
-                warned = Config.get().isInscriptionPublicWarningShown();
-            } finally {
-                Coin.endScope(scoped);
-            }
-            if(needsPublicNotice(indexerSource, warned)) {
-                String host = URI.create(url).getHost();
-                Platform.runLater(() -> {
-                    Coin shown = Coin.beginScope(coin);
-                    try {
-                        if(!Config.get().isInscriptionPublicWarningShown()) {
-                            Config.get().setInscriptionPublicWarningShown();
-                            AppServices.showWarningDialog("Public inscriptions server", host + " will see the outputs of every " + coin.getCapitalizedName()
-                                    + " wallet you open, which can link them together. Run your own indexer and choose Your own, or choose Built-in, in Settings > Server to avoid this.");
-                        }
-                    } finally {
-                        Coin.endScope(shown);
-                    }
-                });
-            }
         }
 
         Set<String> unspent = new HashSet<>();
@@ -461,11 +439,6 @@ public class CollectiblesManager {
             }
         }
         return blocks;
-    }
-
-    /** The public indexer sees every output it is asked about: say so once, also when Public is only the default. */
-    static boolean needsPublicNotice(InscriptionCheck.Source indexerSource, boolean warned) {
-        return indexerSource == InscriptionCheck.Source.PUBLIC && !warned;
     }
 
     private static boolean waiting(Snapshot snapshot) {

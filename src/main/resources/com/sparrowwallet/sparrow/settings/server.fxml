@@ -218,7 +218,7 @@
                 <HelpLabel helpText="Checks each output of a wallet for inscriptions and tokens, so they are never spent by accident. The server sees the outputs it is asked about. Built-in checks on-chain through your wallet server only, and also checks what an indexer says. Coins not shown clean are held back from automatic coin selection." />
             </Field>
             <Field fx:id="inscriptionsPublicField" text="Server:">
-                <CopyableLabel fx:id="inscriptionsPublicHost" text="ordinalslite.com" />
+                <CopyableLabel fx:id="inscriptionsPublicHost" text="ordliteverse.com" />
             </Field>
             <Field fx:id="inscriptionsUrlField" text="URL:">
                 <TextField fx:id="inscriptionsUrl" promptText="e.g. http://127.0.0.1:8080 (your own ord indexer)" />
@@ -234,6 +234,17 @@
                     </graphic>
                 </Button>
                 <Label fx:id="inscriptionsTestResult" wrapText="true" />
+            </Field>
+        </Fieldset>
+    </Form>
+
+    <Form GridPane.columnIndex="0" GridPane.rowIndex="5">
+        <padding>
+            <Insets bottom="20.0"/>
+        </padding>
+        <Fieldset inputGrow="SOMETIMES" text="Servers in use">
+            <Field text="">
+                <Button fx:id="serversInUse" text="Show the servers this coin's features use" />
             </Field>
         </Fieldset>
     </Form>

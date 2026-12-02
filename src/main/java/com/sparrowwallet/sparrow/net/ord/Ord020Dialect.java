@@ -6,7 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.util.*;
 
-/** The ord 0.20 API (ord-litecoin, as at ordinalslite.com): /status, /outputs and /output, /inscription, /content. */
+/** The ord 0.20 API (ord-litecoin, as at ordliteverse.com): /status, /outputs and /output, /inscription, /content. */
 final class Ord020Dialect implements OrdDialect {
     static final String NAME = "ord 0.20";
     private static final int BATCH_SIZE = 100;

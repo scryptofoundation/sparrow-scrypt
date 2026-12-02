@@ -348,7 +348,7 @@ public class UnconfirmedSpendTest {
         WalletNode addressNode = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
         TransactionParameters params = new TransactionParameters(List.of(new PriorityUtxoSelector(FUNDING_HEIGHT + 6)), Collections.emptyList(),
                 List.of(new Payment(wallet.getAddress(addressNode), "test", 500_000L, false)), Collections.emptyList(),
-                Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, FUNDING_HEIGHT + 6, false, false, true, (w, utxos, outputs, vSize, rate) -> 0L);
+                Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, FUNDING_HEIGHT + 6, false, false, true, (w, utxos, outputs, rate, standardFee) -> standardFee);
         PSBT psbt = wallet.createWalletTransaction(params).createPSBT();
         wallet.sign(psbt);
         wallet.finalise(psbt);

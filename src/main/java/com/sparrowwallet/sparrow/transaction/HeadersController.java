@@ -651,10 +651,10 @@ public class HeadersController extends TransactionFormController implements Init
     private double getVirtualSize() {
         double virtualSize = headersForm.getTransaction().getVirtualSize();
         if(headersForm.getPsbt() != null) {
-            //Signing computes the output scripts on the PSBT outputs alone, so whether one is still to be added is asked of the transaction being sized
             List<TransactionOutput> txOutputs = headersForm.getTransaction().getOutputs();
             List<PSBTOutput> psbtOutputs = headersForm.getPsbt().getPsbtOutputs();
             for(int i = 0; i < txOutputs.size(); i++) {
+                if(i >= psbtOutputs.size()) break;
                 if(psbtOutputs.get(i).getSilentPaymentAddress() != null && txOutputs.get(i).getScriptBytes().length == 0) {
                     virtualSize += SilentPayment.OUTPUT_SCRIPT_LENGTH;
                 }
@@ -748,8 +748,8 @@ public class HeadersController extends TransactionFormController implements Init
                         outputs.add(new WalletTransaction.ChangeOutput(txOutput, changeNode, txOutput.getValue()));
                     }
                 } else {
-                    Address toAddress = txOutput.getScript().getToAddress();
                     SilentPaymentAddress spAddress = headersForm.getSilentPaymentAddress(txOutput);
+                    Address toAddress = headersForm.getDisplayAddress(txOutput);
                     if(spAddress != null && wallet.getPolicyType() == PolicyType.SINGLE_SP && wallet.getSilentPaymentScanAddress().getChangeAddress().getSilentPaymentAddress().equals(spAddress)) {
                         if(transaction.getOutputs().size() == 4 && transaction.getOutputs().stream().anyMatch(txo -> txo != txOutput && txo.getValue() == txOutput.getValue())) {
                             Payment.Type type = selectedTxos.values().stream().allMatch(Objects::nonNull) ? Payment.Type.FAKE_MIX : Payment.Type.MIX;
@@ -822,8 +822,8 @@ public class HeadersController extends TransactionFormController implements Init
             List<Payment> payments = new ArrayList<>();
             List<WalletTransaction.Output> outputs = new ArrayList<>();
             for(TransactionOutput txOutput : transaction.getOutputs()) {
-                Address address = txOutput.getScript().getToAddress();
                 SilentPaymentAddress silentPaymentAddress = headersForm.getSilentPaymentAddress(txOutput);
+                Address address = headersForm.getDisplayAddress(txOutput);
                 BlockTransactionHashIndex receivedTxo = getBlockTransactionOutput(txOutput);
                 String label = receivedTxo != null ? receivedTxo.getLabel() : null;
                 if(address != null || silentPaymentAddress != null) {
@@ -973,6 +973,9 @@ public class HeadersController extends TransactionFormController implements Init
             signedByField.setVisible(false);
         }
 
+        //sparrow-ltc leaves out this check for an MWEB wallet's transactions and for any transaction with no inputs known. That is
+        //not taken here: it would skip the check without saying so, for more than MWEB. How an MWEB transaction is to be shown
+        //belongs with the decision to verify Litecoin at all (verification is off on every coin today, so this is never reached)
         if(unproven) {
             verifyBlockTransaction(blockTransaction);
         }
@@ -1350,6 +1353,7 @@ public class HeadersController extends TransactionFormController implements Init
                     signingWallet.addSilentPaymentAddress(silentPayment.getAddress(), silentPayment.getSilentPaymentAddress());
                 }
                 EventManager.get().post(new WalletSilentPaymentAddressesChangedEvent(signingWallet));
+                headersForm.getTransactionData().updateOutputScripts();
                 EventManager.get().post(new TransactionOutputsChangedEvent(headersForm.getTransaction()));
             }
             //Only route through the MWEB server when the keystore actually holds an MWEB scan key. A keystore without
@@ -1999,6 +2003,14 @@ public class HeadersController extends TransactionFormController implements Init
     @Subscribe
     public void psbtCombined(PSBTCombinedEvent event) {
         if(event.getPsbt().equals(headersForm.getPsbt())) {
+            updateEditable(headersForm.isEditable());
+            if(!headersForm.isEditable() && headersForm.getSigningWallet() == null) {
+                //A combine can add the first signature, which commits to the values that could be edited until now
+                locktimeCurrentHeight.setVisible(false);
+                sigHashForm.setVisible(false);
+                finalizeTransaction.setText("Set Signing Wallet");
+            }
+
             learnSilentPaymentAddresses(headersForm.getSigningWallet(), headersForm.getPsbt());
             if(headersForm.getSigningWallet() != null) {
                 updateSignedKeystores(headersForm.getSigningWallet());
@@ -2015,9 +2027,20 @@ public class HeadersController extends TransactionFormController implements Init
     @Subscribe
     public void psbtFinalized(PSBTFinalizedEvent event) {
         if(event.getPsbt().equals(headersForm.getPsbt())) {
+            updateEditable(headersForm.isEditable());
             learnSilentPaymentAddresses(headersForm.getSigningWallet(), headersForm.getPsbt());
             if(headersForm.getSigningWallet() != null) {
                 updateSignedKeystores(headersForm.getSigningWallet());
+            } else {
+                //A finalized PSBT can be merged before a signing wallet is set, so show it as if it had been opened already finalized
+                locktimeCurrentHeight.setVisible(false);
+                signingWalletForm.setVisible(false);
+                sigHashForm.setVisible(false);
+                finalizeButtonBox.setVisible(false);
+                if(headersForm.getBlockTransaction() == null) {
+                    signaturesForm.setVisible(true);
+                    requestOpenWallets();
+                }
             }
 
             //Signing from the sign buttons hides them, so focus is given to the signatures, which are read as a summary
@@ -2061,6 +2084,7 @@ public class HeadersController extends TransactionFormController implements Init
     @Subscribe
     public void transactionOutputsChanged(TransactionOutputsChangedEvent event) {
         if(event.getTransaction().equals(headersForm.getTransaction())) {
+            updateSize();
             headersForm.setWalletTransaction(getWalletTransaction(headersForm.getInputTransactions()));
         }
     }
@@ -2163,6 +2187,7 @@ public class HeadersController extends TransactionFormController implements Init
     public void psbtReordered(PSBTReorderedEvent event) {
         if(event.getPsbt().equals(headersForm.getPsbt())) {
             updateTxId();
+            outputIndexLabels.clear();
             headersForm.setWalletTransaction(getWalletTransaction(headersForm.getInputTransactions()));
             registerPayjoinURI();
         }
