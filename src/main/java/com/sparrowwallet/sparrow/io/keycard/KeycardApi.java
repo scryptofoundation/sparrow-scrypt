@@ -270,7 +270,7 @@ public class KeycardApi extends CardApi {
         return new KeycardApi.SignMessageService(message, scriptType, derivation, messageProperty);
     }
 
-    String signMessage(String message, ScriptType scriptType, List<ChildNumber> derivation) throws CardException {
+    String signMessage(String message, ScriptType scriptType, List<ChildNumber> derivation, String messageHeader) throws CardException {
         String fullpath = KeyDerivation.writePath(derivation);
         ECKey pubkey;
 
@@ -284,7 +284,7 @@ public class KeycardApi extends CardApi {
         }
 
         // sign msg
-        return pubkey.signMessage(message, scriptType, hash -> {
+        return pubkey.signMessage(message, scriptType, messageHeader, hash -> {
             try {
                 // do the signature with Keycard
                 APDUResponse rapdu2 = cardProtocol.signWithPath(hash.getBytes(), fullpath, false).checkOK();
@@ -406,6 +406,8 @@ public class KeycardApi extends CardApi {
 
     public class SignMessageService extends Service<String> {
         private final String message;
+        //Read where the service is made, on the UI thread: the task's thread has no coin scope
+        private final String messageHeader = Coin.get().getSignedMessageHeader();
         private final ScriptType scriptType;
         private final List<ChildNumber> derivation;
         private final StringProperty messageProperty;
@@ -422,7 +424,7 @@ public class KeycardApi extends CardApi {
             return new Task<>() {
                 @Override
                 protected String call() throws Exception {
-                    return signMessage(message, scriptType, derivation);
+                    return signMessage(message, scriptType, derivation, messageHeader);
                 }
             };
         }

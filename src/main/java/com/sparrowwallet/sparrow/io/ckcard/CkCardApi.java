@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.io.ckcard;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.ExtendedKey;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.Utils;
@@ -235,7 +236,7 @@ public class CkCardApi extends CardApi {
         return new SignMessageService(message, scriptType, derivation, messageProperty);
     }
 
-    String signMessage(String message, ScriptType scriptType, List<ChildNumber> derivation) throws CardException {
+    String signMessage(String message, ScriptType scriptType, List<ChildNumber> derivation, String messageHeader) throws CardException {
         List<ChildNumber> keystoreDerivation;
         List<ChildNumber> subPathDerivation;
 
@@ -266,7 +267,7 @@ public class CkCardApi extends CardApi {
                 signingPubKey = signingKeystore.getPubKey(addressNode);
             }
 
-            return signingPubKey.signMessage(message, scriptType, hash -> {
+            return signingPubKey.signMessage(message, scriptType, messageHeader, hash -> {
                 try {
                     CardSign cardSign = cardProtocol.sign(cvc, subPathDerivation, hash);
                     return cardSign.getSignature();
@@ -462,6 +463,8 @@ public class CkCardApi extends CardApi {
 
     public class SignMessageService extends Service<String> {
         private final String message;
+        //Read where the service is made, on the UI thread: the task's thread has no coin scope
+        private final String messageHeader = Coin.get().getSignedMessageHeader();
         private final ScriptType scriptType;
         private final List<ChildNumber> derivation;
         private final StringProperty messageProperty;
@@ -485,7 +488,7 @@ public class CkCardApi extends CardApi {
 
                     checkWait(cardStatus, new SimpleIntegerProperty(), messageProperty);
 
-                    return signMessage(message, scriptType, derivation);
+                    return signMessage(message, scriptType, derivation, messageHeader);
                 }
             };
         }

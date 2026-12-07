@@ -95,6 +95,23 @@ public class HwiLuckycoinTest {
         Assertions.assertDoesNotThrow(() -> Hwi.checkForDevice(wallet(Coin.JUNKCOIN), junkcoin));
     }
 
+    /** A hardware keystore is not offered where the device could never sign: every Luckycoin mainnet wallet, and a test chain once past the height */
+    @Test
+    public void hardwareKeystoresAreNotOfferedToALuckycoinWallet() {
+        Assertions.assertFalse(Hwi.canSignOnDevice(wallet(Coin.LUCKYCOIN)));
+        for(Coin coin : Coin.values()) {
+            if(coin != Coin.LUCKYCOIN) {
+                Assertions.assertTrue(Hwi.canSignOnDevice(wallet(coin)), coin.getName());
+            }
+        }
+
+        Wallet test = wallet(Coin.LUCKYCOIN);
+        test.setNetwork(Network.TESTNET);
+        Assertions.assertTrue(Hwi.canSignOnDevice(test));
+        test.setStoredBlockHeight(Coin.LUCKYCOIN_CHAIN_ID_HEIGHT);
+        Assertions.assertFalse(Hwi.canSignOnDevice(test));
+    }
+
     private static Wallet wallet(Coin coin) {
         Wallet wallet = new Wallet(coin.getName());
         wallet.setCoin(coin);

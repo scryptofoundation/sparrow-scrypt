@@ -2977,12 +2977,7 @@ public class ElectrumServer {
 
         try {
             String strTxHash = electrumServerRpc.broadcastTransaction(getTransport(), rawtxHex);
-            Sha256Hash receivedTxid = Sha256Hash.wrap(strTxHash);
-            if(!receivedTxid.equals(transaction.getTxId())) {
-                throw new ServerException("Received txid was different (" + receivedTxid + ")");
-            }
-
-            return receivedTxid;
+            return getBroadcastTxid(transaction, Sha256Hash.wrap(strTxHash));
         } catch(ElectrumServerRpcException | IllegalStateException e) {
             if(!isMwebBroadcastFallback(com.sparrowwallet.drongo.Coin.get(), MwebServer.get() != null)) {
                 throw new ServerException(e.getMessage(), e);
@@ -2993,6 +2988,17 @@ public class ElectrumServer {
                 throw new ServerException(ex.getMessage(), ex);
             }
         }
+    }
+
+    //The id to keep for a transaction the server has taken. Litecoin Core 24 names a transaction that has only MWEB parts by
+    //the hash of its whole MWEB transaction, earlier versions by the hash of its first kernel, which is the id held here.
+    //So for an MWEB transaction a different id from the server is not a failed broadcast.
+    static Sha256Hash getBroadcastTxid(Transaction transaction, Sha256Hash receivedTxid) throws ServerException {
+        if(!receivedTxid.equals(transaction.getTxId()) && !transaction.isMweb()) {
+            throw new ServerException("Received txid was different (" + receivedTxid + ")");
+        }
+
+        return transaction.getTxId();
     }
 
     //Only Litecoin has MWEB, so a rejection on any other coin is reported as is

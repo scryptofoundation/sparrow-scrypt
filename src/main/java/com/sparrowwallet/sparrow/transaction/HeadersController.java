@@ -1551,16 +1551,27 @@ public class HeadersController extends TransactionFormController implements Init
             //Private, which is sent from the public wallet whose scriptType != MWEB) also appears unconfirmed at once.
             //Otherwise the peg-in fell through to mempool polling that searches by the MWEB id the server does not index,
             //so it never surfaced and looked like the broadcast had not gone through.
-            if(headersForm.getWallet().getScriptType() == ScriptType.MWEB || headersForm.getTransaction().isMweb()) {
+            //A transaction sent from the MWEB wallet reaches no script hash a server could report, so its arrival in the mempool is only
+            //ever heard of from the MWEB client. That client does not see such a transaction from a Litecoin Core 24 peer before it is
+            //mined (it still names it by its kernel and drops what the peer sends under the new id), so the wait below ended in a
+            //timeout that called a broadcast the server had taken a failure. The server's answer is shown instead.
+            boolean sentFromMweb = headersForm.getWallet().getScriptType() == ScriptType.MWEB;
+            if(sentFromMweb || headersForm.getTransaction().isMweb()) {
                 var tx = headersForm.txdata.getSavedTransaction();
                 var txn = new BlockTransaction(tx.getTxId(), 0, null, fee.getValue(), tx, null, headersForm.getName());
                 headersForm.getWallet().updateTransactions(Map.of(txn.getHash(), txn));
+                if(sentFromMweb) {
+                    headersForm.setBlockTransaction(txn);
+                    updateBlockchainForm(txn, AppServices.getCurrentBlockHeight());
+                }
             }
             AppServices.clearPayjoinURI(headersForm.getPsbt());
             payjoinButton.setVisible(false);
 
             //Although we wait for WalletNodeHistoryChangedEvent to indicate tx is in mempool, start a scheduled service to check the script hashes should notifications fail
-            if(headersForm.getSigningWallet() != null) {
+            if(sentFromMweb) {
+                //Shown as unconfirmed above
+            } else if(headersForm.getSigningWallet() != null) {
                 if(transactionMempoolService != null) {
                     transactionMempoolService.cancel();
                 }

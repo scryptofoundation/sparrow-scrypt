@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.drongo.wallet.WalletModel;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.io.Device;
+import com.sparrowwallet.sparrow.io.Hwi;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.fxml.FXMLLoader;
@@ -57,6 +58,10 @@ public class KeystoreImportController implements Initializable {
             if(importType == KeystoreSource.SW_SEED || importType == KeystoreSource.SW_WATCH) {
                 fxmlName = "sw";
             }
+            if(importType == KeystoreSource.HW_USB && !Hwi.canSignOnDevice(wallet)) {
+                showUsbRefused();
+                return;
+            }
             setImportPane(fxmlName);
         });
     }
@@ -76,9 +81,21 @@ public class KeystoreImportController implements Initializable {
     }
 
     void showUsbDevices(List<Device> devices) {
+        if(!Hwi.canSignOnDevice(wallet)) {
+            showUsbRefused();
+            return;
+        }
+
         FXMLLoader loader = setImportPane("hw_usb-devices");
         HwUsbDevicesController controller = loader.getController();
         controller.initializeView(devices);
+    }
+
+    /** A wallet of a chain no hardware wallet can sign for (see Hwi.canSignOnDevice) is told so in place of the device scan */
+    void showUsbRefused() {
+        FXMLLoader loader = setImportPane("hw_usb-refused");
+        HwUsbScanController controller = loader.getController();
+        controller.initializeView(Hwi.LUCKYCOIN_HARDWARE_KEYSTORE_REFUSED);
     }
 
     void showUsbNone() {

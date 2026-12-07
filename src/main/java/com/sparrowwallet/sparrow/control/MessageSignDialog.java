@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.control;
 
+import com.sparrowwallet.drongo.Coin;
 import com.google.common.eventbus.Subscribe;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.OsType;
@@ -412,7 +413,7 @@ public class MessageSignDialog extends Dialog<ButtonBar.ButtonData> {
                     signatureText = Bip322.signMessageBip322(scriptType, message.getText().trim(), privKey);
                 } else {
                     ScriptType scriptType = isElectrumSignatureFormat() ? ScriptType.P2PKH : decryptedWallet.getScriptType();
-                    signatureText = privKey.signMessage(message.getText().trim(), scriptType);
+                    signatureText = privKey.signMessage(message.getText().trim(), scriptType, messageHeader());
                 }
             }
             showSignature(signatureText);
@@ -432,13 +433,19 @@ public class MessageSignDialog extends Dialog<ButtonBar.ButtonData> {
         Optional<String> optSignature = deviceSignMessageDialog.showAndWait();
         if(optSignature.isPresent()) {
             try {
-                signingPubKey.verifyMessage(messageText, optSignature.get());
+                signingPubKey.verifyMessage(messageText, optSignature.get(), messageHeader());
                 showSignature(optSignature.get());
             } catch(Exception e) {
                 log.error("Invalid message signature returned by device", e);
                 AppServices.showErrorDialog("Invalid signature", "The signature returned by the device did not match the message for this address.");
             }
         }
+    }
+
+    //Each coin's node signs under its own header, and so do the hardware wallets: Bitcoin's would not verify elsewhere
+    private String messageHeader() {
+        Coin coin = wallet != null && wallet.getCoin() != null ? wallet.getCoin() : Coin.get();
+        return coin.getSignedMessageHeader();
     }
 
     //Focus moves to the new signature so it is read out, rather than being filled in silently behind the Sign button
@@ -454,7 +461,7 @@ public class MessageSignDialog extends Dialog<ButtonBar.ButtonData> {
             //http://www.secg.org/download/aid-780/sec1-v2.pdf section 4.1.6
             boolean verified = false;
             try {
-                ECKey signedMessageKey = ECKey.signedMessageToKey(message.getText().trim(), signature.getText().trim(), true);
+                ECKey signedMessageKey = ECKey.signedMessageToKey(message.getText().trim(), signature.getText().trim(), true, messageHeader());
                 verified = verifyMessage(signedMessageKey);
                 if(verified) {
                     formatGroup.selectToggle(formatElectrum);
@@ -465,7 +472,7 @@ public class MessageSignDialog extends Dialog<ButtonBar.ButtonData> {
 
             if(!verified) {
                 try {
-                    ECKey electrumSignedMessageKey = ECKey.signedMessageToKey(message.getText(), signature.getText(), false);
+                    ECKey electrumSignedMessageKey = ECKey.signedMessageToKey(message.getText(), signature.getText(), false, messageHeader());
                     verified = verifyMessage(electrumSignedMessageKey);
                     if(verified) {
                         formatGroup.selectToggle(formatTrezor);

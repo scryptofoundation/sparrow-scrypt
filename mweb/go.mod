@@ -4,6 +4,9 @@ go 1.24.0
 
 require github.com/ltcmweb/mwebd v0.1.19
 
+// Patched copy: resolves names through the proxy. See mwebd/README-sparrow-scrypt.md
+replace github.com/ltcmweb/mwebd => ./mwebd
+
 require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/StackExchange/wmi v1.2.1 // indirect

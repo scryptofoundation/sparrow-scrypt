@@ -12,6 +12,7 @@ build() {
     CGO_ENABLED=1 GOOS=$1 GOARCH=$2 \
     go build -buildmode=c-shared \
              -buildvcs=false \
+             -trimpath \
              -ldflags='-s -w' \
              -o ../src/main/resources/$os-$arch/$3
     rm ../src/main/resources/$os-$arch/*.h

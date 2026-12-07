@@ -11,6 +11,7 @@ import com.sparrowwallet.sparrow.io.keycard.Keycard;
 import com.sparrowwallet.sparrow.io.satochip.Satochip;
 import javafx.fxml.FXML;
 import javafx.scene.control.Accordion;
+import javafx.scene.control.Label;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -24,6 +25,9 @@ public class HwAirgappedController extends KeystoreImportDetailController {
     @FXML
     private Accordion importAccordion;
 
+    @FXML
+    private Label note;
+
     public void initializeView() {
         List<KeystoreFileImport> fileImporters = Collections.emptyList();
         if(getMasterController().getWallet().getPolicyType().equals(PolicyType.SINGLE_HD) || getMasterController().getWallet().getPolicyType().equals(PolicyType.SINGLE_SP)) {
@@ -31,6 +35,12 @@ public class HwAirgappedController extends KeystoreImportDetailController {
         } else if(getMasterController().getWallet().getPolicyType().equals(PolicyType.MULTI_HD)) {
             fileImporters = List.of(new Bip129(), new ColdcardMultisig(), new CoboVaultMultisig(), new JadeMultisig(), new KeystoneMultisig(), new PassportMultisig(), new SeedSigner(), new GordianSeedTool(), new SpecterDIY(), new Krux(), new KeycardShellMultisig());
         }
+
+        boolean devicesCanSign = Hwi.canSignOnDevice(getMasterController().getWallet());
+        fileImporters = signable(fileImporters, devicesCanSign);
+        note.setText(devicesCanSign ? "" : Hwi.LUCKYCOIN_AIRGAPPED_NOTE);
+        note.setVisible(!devicesCanSign);
+        note.setManaged(!devicesCanSign);
 
         for(KeystoreFileImport importer : fileImporters) {
             if(!importer.isDeprecated() || Config.get().isShowDeprecatedImportExport()) {
@@ -52,5 +62,13 @@ public class HwAirgappedController extends KeystoreImportDetailController {
         }
 
         importAccordion.getPanes().sort(Comparator.comparing(o -> ((TitledDescriptionPane) o).getTitle()));
+    }
+
+    /**
+     * The air-gapped signers offered to a wallet. Where hardware wallets cannot sign for its chain (see Hwi.canSignOnDevice) only Sparrow-Scrypt
+     * Mobile is left, which signs by the chain's own rule. Smart cards sign a hash this app works out, and are listed apart from these.
+     */
+    static List<KeystoreFileImport> signable(List<KeystoreFileImport> importers, boolean devicesCanSign) {
+        return devicesCanSign ? importers : importers.stream().filter(importer -> importer instanceof SparrowMobile).toList();
     }
 }

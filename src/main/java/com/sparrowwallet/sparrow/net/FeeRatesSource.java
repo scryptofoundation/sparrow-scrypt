@@ -63,7 +63,9 @@ public enum FeeRatesSource {
         }
 
         private String getApiUrl() {
-            String url = AppServices.isUsingProxy() ? "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/" : "https://litecoinspace.org/api/";
+            //No onion address here: the one upstream uses under a proxy is mempool.space's, which serves Bitcoin's fees and blocks.
+            //litecoinspace.org has none, so it is asked over https through the proxy.
+            String url = "https://litecoinspace.org/api/";
             if(Network.get() != Network.MAINNET && supportsNetwork(Network.get())) {
                 url = url.replace("/api/", "/" + Network.get().getName() + "/api/");
             }

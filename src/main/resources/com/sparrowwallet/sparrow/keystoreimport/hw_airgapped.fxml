@@ -2,12 +2,20 @@
 
 <?import java.lang.*?>
 <?import java.util.*?>
+<?import javafx.geometry.Insets?>
 <?import javafx.scene.*?>
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 
 <AnchorPane stylesheets="@keystoreimport.css" xmlns="http://javafx.com/javafx" xmlns:fx="http://javafx.com/fxml" fx:controller="com.sparrowwallet.sparrow.keystoreimport.HwAirgappedController">
-    <ScrollPane AnchorPane.leftAnchor="0" AnchorPane.rightAnchor="0" fitToWidth="true" hbarPolicy="NEVER" prefHeight="620">
-        <Accordion fx:id="importAccordion" />
-    </ScrollPane>
+    <VBox AnchorPane.leftAnchor="0" AnchorPane.rightAnchor="0" AnchorPane.topAnchor="0" AnchorPane.bottomAnchor="0">
+        <Label fx:id="note" wrapText="true" minHeight="-Infinity" visible="false" managed="false">
+            <padding>
+                <Insets top="10" right="15" bottom="10" left="15" />
+            </padding>
+        </Label>
+        <ScrollPane fitToWidth="true" hbarPolicy="NEVER" prefHeight="620">
+            <Accordion fx:id="importAccordion" />
+        </ScrollPane>
+    </VBox>
 </AnchorPane>

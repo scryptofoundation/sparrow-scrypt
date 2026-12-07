@@ -244,7 +244,8 @@ public enum ExchangeSource {
                 return new MempoolSpaceRates();
             }
 
-            String url = AppServices.isUsingProxy() ? "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/v1/prices" : "https://litecoinspace.org/api/v1/prices";
+            //Asked over https under a proxy too: mempool.space's onion address, which upstream switches to, gives Bitcoin's price
+            String url = "https://litecoinspace.org/api/v1/prices";
 
             if(log.isInfoEnabled()) {
                 log.info("Requesting exchange rates from " + url);
@@ -269,8 +270,7 @@ public enum ExchangeSource {
                 return Collections.emptyMap();
             }
 
-            String url = AppServices.isUsingProxy() ? "http://mempoolhqx4isw62xs7abwphsq7ldayuidyx2v2oethdhhj6mlo2r6ad.onion/api/v1/historical-price?currency=" + currency.getCurrencyCode() :
-                    "https://litecoinspace.org/api/v1/historical-price?currency=" + currency.getCurrencyCode();
+            String url = "https://litecoinspace.org/api/v1/historical-price?currency=" + currency.getCurrencyCode();
 
             if(log.isInfoEnabled()) {
                 log.info("Requesting historical exchange rates from " + url);

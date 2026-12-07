@@ -52,6 +52,12 @@ public class Hwi {
             + "Luckycoin signatures commit to its chain id (replay protection), while a hardware wallet signs by Bitcoin's rule, so Luckycoin nodes "
             + "would reject its signatures. Sign with a software keystore, a smart card (Satochip, Keycard, Tapsigner) or Sparrow-Scrypt Mobile "
             + "in air-gapped mode instead.";
+    public static final String LUCKYCOIN_HARDWARE_KEYSTORE_REFUSED = "Hardware wallets cannot sign Luckycoin, so one cannot be added to this wallet: coins "
+            + "received to its keys could not be spent from the device. From block 276500 on, Luckycoin signatures commit to its chain id (replay "
+            + "protection), while a hardware wallet signs by Bitcoin's rule. Use a software keystore, a smart card (Satochip, Keycard, Tapsigner) or "
+            + "Sparrow-Scrypt Mobile in air-gapped mode instead.";
+    public static final String LUCKYCOIN_AIRGAPPED_NOTE = "Hardware wallets are left out of this list. They sign by Bitcoin's rule, which Luckycoin nodes "
+            + "reject: from block 276500 on its signatures commit to a chain id. Smart cards and Sparrow-Scrypt Mobile sign Luckycoin.";
     private static final String HWI_HOME_DIR = "hwi";
     private static final String LARK_HOME_DIR = "lark";
     private static final String BITBOX_FILENAME = "bitbox02.json";
@@ -253,6 +259,14 @@ public class Hwi {
         } finally {
             deviceLock.unlock();
         }
+    }
+
+    /**
+     * Whether a hardware wallet can sign for this wallet's chain. The device works out the signature hash itself, by Bitcoin's rule, so a chain with
+     * its own rule (Luckycoin, see Coin.getSigHashPrefix) is one it cannot sign for, and its keystore is not offered for such a wallet
+     */
+    public static boolean canSignOnDevice(Wallet wallet) {
+        return wallet.getSigHashPrefix().length == 0;
     }
 
     /**

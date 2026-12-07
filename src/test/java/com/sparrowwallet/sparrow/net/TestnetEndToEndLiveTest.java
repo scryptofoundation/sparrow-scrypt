@@ -89,7 +89,41 @@ public class TestnetEndToEndLiveTest {
                 Network.REGTEST, "litecoin-regtest-silent-payment", true);
     }
 
-    private enum Backend { ESPLORA, ELECTRUM, PRIVATE_ELECTRUM }
+    /**
+     * The direct node connection (Cormorant) against Litecoin Core 24 on a private regtest (testnet-infra
+     * win\\ltc-regtest-v24.ps1). Set LTC_CORE_AUTH to the node's user:password. Each test's first run prints the address
+     * to fund (ltc-regtest-v24.ps1 fund <address> 1, then mine 1); the next run imports the wallet's descriptors into the
+     * node, reads its history back through Cormorant, spends and broadcasts through the node.
+     */
+    @Test
+    public void litecoinCoreNativeSegwit() throws Exception {
+        runCore(ScriptType.P2WPKH, "litecoin-core-p2wpkh");
+    }
+
+    @Test
+    public void litecoinCoreNestedSegwit() throws Exception {
+        runCore(ScriptType.P2SH_P2WPKH, "litecoin-core-p2sh-p2wpkh");
+    }
+
+    @Test
+    public void litecoinCoreLegacy() throws Exception {
+        runCore(ScriptType.P2PKH, "litecoin-core-p2pkh");
+    }
+
+    @Test
+    public void litecoinCoreTaproot() throws Exception {
+        runCore(ScriptType.P2TR, "litecoin-core-p2tr");
+    }
+
+    private void runCore(ScriptType scriptType, String folder) throws Exception {
+        String auth = System.getenv("LTC_CORE_AUTH");
+        Assumptions.assumeTrue(auth != null && auth.contains(":"), "set LTC_CORE_AUTH to user:password of the regtest node");
+        run(Coin.LITECOIN, scriptType, Backend.CORE, "http://127.0.0.1:19443", 10_000_000L, Network.REGTEST, folder);
+    }
+
+    private static com.sparrowwallet.sparrow.net.cormorant.Cormorant cormorant;
+
+    private enum Backend { ESPLORA, ELECTRUM, PRIVATE_ELECTRUM, CORE }
 
     private void run(Coin coin, ScriptType scriptType, Backend backend, String server, long sendAmount) throws Exception {
         run(coin, scriptType, backend, server, sendAmount, Network.TESTNET, coin.getName());
@@ -113,6 +147,10 @@ public class TestnetEndToEndLiveTest {
             runScoped(coin, scriptType, backend, server, sendAmount, dir, silentPayment);
         } finally {
             ElectrumServer.closeActiveConnection();
+            if(cormorant != null) {
+                cormorant.stop();
+                cormorant = null;
+            }
             Network.set(previousNetwork);
             Coin.endScope(previousCoin);
         }
@@ -133,6 +171,11 @@ public class TestnetEndToEndLiveTest {
 
         //2. Connect the coin's backend and sync through the app's real history path
         int tip = connect(coin, backend, server);
+        if(cormorant != null) {
+            //What the app does when a wallet is opened on a node connection: the node watches its descriptors
+            cormorant.getBitcoindClient().importWallet(watch);
+            log(coin, "descriptors imported into " + coin.getCoreName());
+        }
         watch.setStoredBlockHeight(tip);
         sync(watch);
         long balance = watch.getWalletUtxos().keySet().stream().mapToLong(BlockTransactionHashIndex::getValue).sum();
@@ -259,7 +302,26 @@ public class TestnetEndToEndLiveTest {
 
         //Electrum: the configured public server, or your own (private) one, with the app's transport and reader
         //thread and the simple RPC
-        if(backend == Backend.PRIVATE_ELECTRUM) {
+        if(backend == Backend.CORE) {
+            Config.get().setServerType(ServerType.BITCOIN_CORE);
+            Config.get().setCoreServer(new com.sparrowwallet.sparrow.io.Server(server));
+            Config.get().setCoreAuthType(com.sparrowwallet.sparrow.net.CoreAuthType.USERPASS);
+            Config.get().setCoreAuth(System.getenv("LTC_CORE_AUTH"));
+            //Cormorant reports scan progress to the app: it needs the JavaFX thread and the app services, with no wallet open
+            try {
+                javafx.application.Platform.startup(() -> {});
+            } catch(IllegalStateException e) {
+                //already started
+            }
+            if(com.sparrowwallet.sparrow.AppServices.get() == null) {
+                com.sparrowwallet.sparrow.AppServices.initialize(null);
+            }
+            cormorant = new com.sparrowwallet.sparrow.net.cormorant.Cormorant(false);
+            server = cormorant.start().getUrl();
+            log(coin, "Cormorant on " + server);
+            Config.get().setElectrumServer(new com.sparrowwallet.sparrow.io.Server(server));
+            Config.get().setServerType(ServerType.ELECTRUM_SERVER);
+        } else if(backend == Backend.PRIVATE_ELECTRUM) {
             Config.get().setServerType(ServerType.ELECTRUM_SERVER);
             Config.get().setElectrumServer(new com.sparrowwallet.sparrow.io.Server(server));
         } else {
