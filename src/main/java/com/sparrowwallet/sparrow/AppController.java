@@ -406,6 +406,9 @@ public class AppController implements Initializable {
         if(Config.get().isChunkAddresses()) {
             rootBox.getStyleClass().add("chunk-addresses");
         }
+        if(Network.get() != Network.MAINNET) {
+            rootBox.getStyleClass().add("network-" + Network.get().getName());
+        }
         rootBox.widthProperty().addListener((_, _, width) -> {
             boolean narrow = width.doubleValue() < NARROW_WINDOW_WIDTH;
             if(narrow && !rootBox.getStyleClass().contains("narrow-window")) {

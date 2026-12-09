@@ -29,6 +29,59 @@
     -fx-opacity: 1;
 }
 
+/* Outside mainnet the sidebar takes the network's colour, so a test session is hard to mistake for a real one */
+.root.network-testnet .list-menu, .root.network-testnet .list-item {
+    -fx-background-color: #b86e00;
+}
+
+.root.network-testnet .list-item:hover {
+    -fx-background-color: linear-gradient(to right, #b86e00, derive(#b86e00, 20%));
+}
+
+.root.network-testnet .list-item:selected {
+    -fx-background-color: linear-gradient(to right, #b86e00, derive(#b86e00, -20%));
+}
+
+.root.network-testnet4 .list-menu, .root.network-testnet4 .list-item {
+    -fx-background-color: #b86e00;
+}
+
+.root.network-testnet4 .list-item:hover {
+    -fx-background-color: linear-gradient(to right, #b86e00, derive(#b86e00, 20%));
+}
+
+.root.network-testnet4 .list-item:selected {
+    -fx-background-color: linear-gradient(to right, #b86e00, derive(#b86e00, -20%));
+}
+
+.root.network-signet .list-menu, .root.network-signet .list-item {
+    -fx-background-color: #880e4f;
+}
+
+.root.network-signet .list-item:hover {
+    -fx-background-color: linear-gradient(to right, #880e4f, derive(#880e4f, 20%));
+}
+
+.root.network-signet .list-item:selected {
+    -fx-background-color: linear-gradient(to right, #880e4f, derive(#880e4f, -20%));
+}
+
+.root.network-regtest .list-menu, .root.network-regtest .list-item {
+    -fx-background-color: #00796b;
+}
+
+.root.network-regtest .list-item:hover {
+    -fx-background-color: linear-gradient(to right, #00796b, derive(#00796b, 20%));
+}
+
+.root.network-regtest .list-item:selected {
+    -fx-background-color: linear-gradient(to right, #00796b, derive(#00796b, -20%));
+}
+
+.root.network-testnet .list-item:disabled, .root.network-testnet4 .list-item:disabled, .root.network-signet .list-item:disabled, .root.network-regtest .list-item:disabled {
+    -fx-background-color: #a0a1a7;
+}
+
 .wallet-pane {
     -fx-background-color: -fx-background;
 }

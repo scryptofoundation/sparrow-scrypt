@@ -147,6 +147,10 @@ HorizontalHeaderColumn > TableColumnHeader.column-header.table-column{
     -fx-border-color: #626367;
 }
 
+.root.network-testnet .list-item:disabled, .root.network-testnet4 .list-item:disabled, .root.network-signet .list-item:disabled, .root.network-regtest .list-item:disabled {
+    -fx-background-color: #626367;
+}
+
 .root .tab-pane > .tab-header-area > .headers-region {
     -fx-color: derive(-fx-base, 40%);
     -fx-mark-color: ladder(-fx-base, white 30%, derive(-fx-base,-63%) 31%);
