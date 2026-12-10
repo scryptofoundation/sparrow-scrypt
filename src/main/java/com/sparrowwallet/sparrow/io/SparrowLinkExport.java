@@ -42,6 +42,17 @@ public class SparrowLinkExport {
     }
 
     public static byte[] exportJsonWallet(Wallet exportedWallet, Storage storage) throws ExportException {
+        //The push calls this from the link's own thread. Writing the account key and the labels resolves the chain,
+        //so the export runs under the wallet's coin whichever thread asks.
+        com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(exportedWallet.getCoin());
+        try {
+            return exportScoped(exportedWallet, storage);
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    private static byte[] exportScoped(Wallet exportedWallet, Storage storage) throws ExportException {
         if(exportedWallet.getPolicyType() != PolicyType.SINGLE_HD || exportedWallet.getKeystores().size() != 1) {
             throw new ExportException("Only single-signature wallets can be pushed to mobile");
         }

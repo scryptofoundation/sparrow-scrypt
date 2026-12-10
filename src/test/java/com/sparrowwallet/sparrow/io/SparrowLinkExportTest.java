@@ -95,6 +95,45 @@ public class SparrowLinkExportTest {
         }
     }
 
+    @Test
+    public void exportOnABackgroundThreadUsesTheWalletsCoin() throws Exception {
+        //The push runs on the link's own thread, which has no coin scope; the unified app is strict about that
+        Wallet wallet;
+        String expectedKey;
+        Coin previous = Coin.beginScope(Coin.PEPECOIN);
+        try {
+            wallet = singleSig("Pep Link Test", ScriptType.P2PKH, Coin.PEPECOIN);
+            expectedKey = wallet.getKeystores().get(0).getExtendedPublicKey().toString();
+        } finally {
+            Coin.endScope(previous);
+        }
+
+        Coin.setForegroundThread(Thread.currentThread());
+        Coin.setStrictScoping(true);
+        try {
+            JsonObject[] json = new JsonObject[1];
+            Throwable[] failure = new Throwable[1];
+            Thread thread = new Thread(() -> {
+                try {
+                    json[0] = plainExportJson(wallet);
+                } catch(Throwable t) {
+                    failure[0] = t;
+                }
+            }, "sparrow-link-test");
+            thread.start();
+            thread.join();
+
+            Assertions.assertNull(failure[0], () -> "export failed: " + failure[0]);
+            Assertions.assertEquals("PEPECOIN", json[0].get("coin").getAsString());
+            Assertions.assertEquals("m/44'/3434'/0'", json[0].getAsJsonArray("keystores").get(0).getAsJsonObject()
+                    .getAsJsonObject("keyDerivation").get("derivationPath").getAsString());
+            Assertions.assertEquals(expectedKey, json[0].getAsJsonArray("keystores").get(0).getAsJsonObject().get("extendedPublicKey").getAsString());
+        } finally {
+            Coin.setStrictScoping(false);
+            Coin.setForegroundThread(null);
+        }
+    }
+
     private static Wallet singleSig(String name, ScriptType scriptType, Coin coin) throws Exception {
         DeterministicSeed seed = new DeterministicSeed(MNEMONIC, "", 0, DeterministicSeed.Type.BIP39);
         Wallet wallet = new Wallet(name);
