@@ -1804,7 +1804,8 @@ public class AppController implements Initializable {
             Throwable exception = coinWalletDecryptService.getException();
             coinWalletDecryptService = null;
             newWalletPassword.clear();
-            showErrorDialog("Incorrect Password", exception.getMessage());
+            log.warn("Could not unlock the wallet to add a wallet for " + coin, exception);
+            showErrorDialog("Incorrect Password", "That is not the password of " + masterWallet.getName() + ". No wallet was made.");
         });
         EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.START, "Decrypting wallet..."));
         coinWalletDecryptService.start();
