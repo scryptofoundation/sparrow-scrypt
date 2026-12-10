@@ -15,6 +15,7 @@ import com.sparrowwallet.sparrow.io.ImageUtils;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.net.AllHistoryChangedException;
 import com.sparrowwallet.sparrow.net.ElectrumServer;
+import com.sparrowwallet.sparrow.net.OtherCoinConnectionException;
 import com.sparrowwallet.sparrow.io.Storage;
 import io.reactivex.disposables.Disposable;
 import io.reactivex.rxjavafx.schedulers.JavaFxScheduler;
@@ -304,6 +305,11 @@ public class WalletForm {
             AppServices.clearTransactionHistoryCache(wallet);
             spSubscriptionHeld = false;
             EventManager.get().post(new WalletHistoryClearedEvent(wallet, previousWallet, getWalletId()));
+        } else if(OtherCoinConnectionException.isCause(exception)) {
+            //The connection moved to another coin's tab before this load asked. Nothing has failed: the load is made again when this wallet's coin connects
+            log.debug("History of " + wallet.getFullName() + " waits for its coin's connection", exception);
+            EventManager.get().post(new WalletHistoryWaitingEvent(wallet));
+            updateWallets(null, previousWallet);
         } else {
             if(AppServices.isConnected()) {
                 log.error("Error retrieving wallet history", exception);

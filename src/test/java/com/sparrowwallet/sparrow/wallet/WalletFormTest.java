@@ -19,6 +19,8 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.drongo.wallet.WalletNode;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.WalletHistoryFailedEvent;
+import com.sparrowwallet.sparrow.event.WalletHistoryWaitingEvent;
+import com.sparrowwallet.sparrow.net.OtherCoinConnectionException;
 import com.sparrowwallet.sparrow.net.ServerException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -206,6 +208,28 @@ public class WalletFormTest {
     }
 
     /**
+     * The one connection follows the focused tab's coin. A load that asks after the connection has moved to another coin is refused, which is the guard
+     * working: it is not reported as a failure (the app would mark the tab, show an error and leave a public server that did nothing wrong), and the
+     * load is made again when the wallet's coin connects.
+     */
+    @Test
+    public void aLoadRefusedForAnotherCoinsConnectionIsNotAFailure() {
+        Wallet wallet = silentPaymentsWallet();
+        WalletForm walletForm = new WalletForm(null, wallet);
+
+        HistoryFailedListener listener = new HistoryFailedListener();
+        EventManager.get().register(listener);
+        try {
+            //As ElectrumServer.subscribeWalletNodes reports it: wrapped in a ServerException
+            walletForm.handleHistoryFailed(wallet.copy(), new ServerException(new OtherCoinConnectionException("Connected to Junkcoin, not Bellscoin")));
+            assertEquals(0, listener.events);
+            assertEquals(1, listener.waiting);
+        } finally {
+            EventManager.get().unregister(listener);
+        }
+    }
+
+    /**
      * A labelled address with no history has already been given out, so the desktop and terminal receive views both pass over it rather than handing it to
      * a second payer.
      */
@@ -268,10 +292,16 @@ public class WalletFormTest {
 
     private static class HistoryFailedListener {
         private int events;
+        private int waiting;
 
         @Subscribe
         public void walletHistoryFailed(WalletHistoryFailedEvent event) {
             events++;
+        }
+
+        @Subscribe
+        public void walletHistoryWaiting(WalletHistoryWaitingEvent event) {
+            waiting++;
         }
     }
 

@@ -240,7 +240,7 @@ public class ElectrumServer {
         if(electrumServerRpc instanceof EsploraServerRpc) {
             Optional<String> problem = transportProblem(connectedCoin, taskCoin, esploraConnected, null);
             if(problem.isPresent()) {
-                throw new ServerException(problem.get());
+                throw new OtherCoinConnectionException(problem.get());
             }
             //Esplora is stateless HTTP - there is no persistent transport, and EsploraServerRpc ignores it
             return null;
@@ -249,7 +249,7 @@ public class ElectrumServer {
         if(transport != null) {
             Optional<String> problem = transportProblem(connectedCoin, taskCoin, true, null);
             if(problem.isPresent()) {
-                throw new ServerException(problem.get());
+                throw new OtherCoinConnectionException(problem.get());
             }
         }
 
@@ -302,7 +302,7 @@ public class ElectrumServer {
                 //Not a ServerConfigException: the settings are fine, this task just ran without its coin's connection
                 Optional<String> problem = transportProblem(connectedCoin, taskCoin, false, electrumServer);
                 if(problem.isPresent()) {
-                    throw new ServerException(problem.get());
+                    throw new OtherCoinConnectionException(problem.get());
                 }
 
                 //If changing server, don't rely on previous transaction history

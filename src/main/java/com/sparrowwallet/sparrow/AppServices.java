@@ -282,6 +282,11 @@ public class AppServices {
     }
 
     private void restartService(ScheduledService<?> service) {
+        //Before start() has made the services there is nothing to restart: tabs opening at startup change the active coin, and start() connects under the one then focused
+        if(service == null) {
+            return;
+        }
+
         if(service.isRunning()) {
             service.cancel();
         }
