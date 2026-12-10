@@ -189,6 +189,12 @@ public class WalletNameDialog extends Dialog<WalletNameDialog.NameAndBirthDate> 
         coinCombo.setDisable(true);
     }
 
+    /** Offers only these coins and selects the first: for a wallet made from another wallet's seed, which is not offered its own coin. */
+    public void setCoinChoices(java.util.List<Coin> coins) {
+        coinCombo.getItems().setAll(coins);
+        coinCombo.setValue(coins.getFirst());
+    }
+
     public static class NameAndBirthDate {
         private final String name;
         private final Date birthDate;

@@ -33,6 +33,7 @@ import com.sparrowwallet.sparrow.transaction.TransactionData;
 import com.sparrowwallet.sparrow.transaction.TransactionView;
 import com.sparrowwallet.sparrow.wallet.Entry;
 import com.sparrowwallet.sparrow.wallet.Function;
+import com.sparrowwallet.sparrow.wallet.SameSeedCoinWallets;
 import com.sparrowwallet.sparrow.wallet.WalletController;
 import com.sparrowwallet.sparrow.wallet.WalletForm;
 import com.sparrowwallet.sparrow.wallet.WalletLink;
@@ -244,6 +245,8 @@ public class AppController implements Initializable {
     private final Map<String, String> resolvedNodeIps = new java.util.concurrent.ConcurrentHashMap<>();
 
     private Storage.KeyDerivationService keyDerivationService;
+    //Held here while it runs: a task reaches its service only through weak listeners
+    private Storage.DecryptWalletService coinWalletDecryptService;
 
     private PauseTransition wait;
 
@@ -1637,74 +1640,186 @@ public class AppController implements Initializable {
             break;
         }
         if(password.isPresent()) {
-            if(password.get().length() == 0) {
-                //Saving and restoring public keys derive addresses, so scope them to the imported wallet's coin.
-                //Only these synchronous sections: no dialog may open inside a scope on the FX thread, since its
-                //nested event loop would run unrelated UI work under this coin.
+            saveNewWallet(storage, wallet, password.get());
+        }
+    }
+
+    /**
+     * Saves a new, unencrypted wallet under this password (an empty one stores it without encryption), opens its tab and
+     * selects it.
+     */
+    private void saveNewWallet(Storage storage, Wallet wallet, SecureString password) {
+        if(password.length() == 0) {
+            //Saving and restoring public keys derive addresses, so scope them to the imported wallet's coin.
+            //Only these synchronous sections: no dialog may open inside a scope on the FX thread, since its
+            //nested event loop would run unrelated UI work under this coin.
+            com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(wallet.getCoin());
+            try {
+                storage.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
+                storage.saveWallet(wallet);
+                storage.restorePublicKeysFromSeed(wallet, null);
+                addWalletTabOrWindow(storage, wallet, false);
+
+                for(Wallet childWallet : wallet.getChildWallets()) {
+                    storage.saveWallet(childWallet);
+                    storage.restorePublicKeysFromSeed(childWallet, null);
+                    addWalletTabOrWindow(storage, childWallet, false);
+                }
+                Platform.runLater(() -> selectTab(wallet));
+            } catch(IOException | StorageException | MnemonicException e) {
+                log.error("Error saving imported wallet", e);
+            } finally {
+                com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+            }
+        } else {
+            keyDerivationService = new Storage.KeyDerivationService(storage, password);
+            keyDerivationService.setOnSucceeded(workerStateEvent -> {
+                EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.END, "Done"));
+                ECKey encryptionFullKey = keyDerivationService.getValue();
+                Key key = null;
+
                 com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(wallet.getCoin());
                 try {
-                    storage.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
+                    ECKey encryptionPubKey = ECKey.fromPublicOnly(encryptionFullKey);
+                    key = new Key(encryptionFullKey.getPrivKeyBytes(), storage.getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
+                    wallet.encrypt(key);
+                    storage.setEncryptionPubKey(encryptionPubKey);
                     storage.saveWallet(wallet);
-                    storage.restorePublicKeysFromSeed(wallet, null);
+                    storage.restorePublicKeysFromSeed(wallet, key);
                     addWalletTabOrWindow(storage, wallet, false);
 
                     for(Wallet childWallet : wallet.getChildWallets()) {
+                        if(!childWallet.isNested()) {
+                            childWallet.encrypt(key);
+                        }
                         storage.saveWallet(childWallet);
-                        storage.restorePublicKeysFromSeed(childWallet, null);
+                        storage.restorePublicKeysFromSeed(childWallet, key);
                         addWalletTabOrWindow(storage, childWallet, false);
                     }
                     Platform.runLater(() -> selectTab(wallet));
                 } catch(IOException | StorageException | MnemonicException e) {
                     log.error("Error saving imported wallet", e);
+                    //Outside the coin scope: no dialog opens inside one on the FX thread
+                    Platform.runLater(() -> showErrorDialog("Error Importing Wallet", e.getMessage()));
                 } finally {
                     com.sparrowwallet.drongo.Coin.endScope(previousCoin);
-                }
-            } else {
-                keyDerivationService = new Storage.KeyDerivationService(storage, password.get());
-                keyDerivationService.setOnSucceeded(workerStateEvent -> {
-                    EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.END, "Done"));
-                    ECKey encryptionFullKey = keyDerivationService.getValue();
-                    Key key = null;
-
-                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(wallet.getCoin());
-                    try {
-                        ECKey encryptionPubKey = ECKey.fromPublicOnly(encryptionFullKey);
-                        key = new Key(encryptionFullKey.getPrivKeyBytes(), storage.getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
-                        wallet.encrypt(key);
-                        storage.setEncryptionPubKey(encryptionPubKey);
-                        storage.saveWallet(wallet);
-                        storage.restorePublicKeysFromSeed(wallet, key);
-                        addWalletTabOrWindow(storage, wallet, false);
-
-                        for(Wallet childWallet : wallet.getChildWallets()) {
-                            if(!childWallet.isNested()) {
-                                childWallet.encrypt(key);
-                            }
-                            storage.saveWallet(childWallet);
-                            storage.restorePublicKeysFromSeed(childWallet, key);
-                            addWalletTabOrWindow(storage, childWallet, false);
-                        }
-                        Platform.runLater(() -> selectTab(wallet));
-                    } catch(IOException | StorageException | MnemonicException e) {
-                        log.error("Error saving imported wallet", e);
-                        //Outside the coin scope: no dialog opens inside one on the FX thread
-                        Platform.runLater(() -> showErrorDialog("Error Importing Wallet", e.getMessage()));
-                    } finally {
-                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
-                        if(key != null) {
-                            key.clear();
-                        }
-                        keyDerivationService = null;
+                    if(key != null) {
+                        key.clear();
                     }
-                });
-                keyDerivationService.setOnFailed(workerStateEvent -> {
-                    EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.END, "Failed"));
-                    showErrorDialog("Error encrypting wallet", keyDerivationService.getException().getMessage());
                     keyDerivationService = null;
-                });
-                EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.START, "Encrypting wallet..."));
-                keyDerivationService.start();
+                }
+            });
+            keyDerivationService.setOnFailed(workerStateEvent -> {
+                EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.END, "Failed"));
+                showErrorDialog("Error encrypting wallet", keyDerivationService.getException().getMessage());
+                keyDerivationService = null;
+            });
+            EventManager.get().post(new StorageEvent(Storage.getWalletFile(wallet.getName()).getAbsolutePath(), TimedEvent.Action.START, "Encrypting wallet..."));
+            keyDerivationService.start();
+        }
+    }
+
+    /**
+     * Makes a wallet for another coin from the selected wallet's seed, inside the app: the words are not shown or typed.
+     * The new file takes the source wallet's password, the one just typed to unlock the seed.
+     */
+    public void addCoinWallet(ActionEvent event) {
+        WalletForm selectedWalletForm = getSelectedWalletForm();
+        if(selectedWalletForm == null) {
+            showErrorDialog("No wallet selected", "Open and select the wallet whose seed the new wallet will use first.");
+            return;
+        }
+
+        Wallet masterWallet = selectedWalletForm.getMasterWallet();
+        String refusal = SameSeedCoinWallets.refusal(masterWallet);
+        if(refusal != null) {
+            showErrorDialog("Cannot add wallet", refusal);
+            return;
+        }
+
+        List<com.sparrowwallet.drongo.Coin> coins = SameSeedCoinWallets.targets(masterWallet);
+        if(coins.isEmpty()) {
+            showErrorDialog("Cannot add wallet", "There is no other coin on this network.");
+            return;
+        }
+
+        WalletNameDialog nameDlg = new WalletNameDialog("", false, PolicyType.SINGLE_HD, null, false);
+        nameDlg.setCoinChoices(coins);
+        nameDlg.getDialogPane().setHeaderText("New wallet from the seed of " + masterWallet.getName() + ".\nEnter its name and choose its coin:");
+        nameDlg.initOwner(rootStack.getScene().getWindow());
+        Optional<WalletNameDialog.NameAndBirthDate> optName = nameDlg.showAndWait();
+        if(optName.isEmpty()) {
+            return;
+        }
+
+        String name = optName.get().getName();
+        com.sparrowwallet.drongo.Coin coin = optName.get().getCoin();
+        Date birthDate = optName.get().getBirthDate();
+        //Never over an existing file: the name dialog refuses one too
+        if(Storage.getExistingWallet(name) != null) {
+            showErrorDialog("Cannot add wallet", "A wallet named " + name + " already exists.");
+            return;
+        }
+
+        Wallet copy = masterWallet.copy();
+        if(!copy.isEncrypted()) {
+            //No password on the source: the copy shares its words, so it is only read and not cleared
+            Wallet coinWallet = deriveCoinWallet(copy, coin, name, birthDate);
+            if(coinWallet != null) {
+                saveNewWallet(new Storage(Storage.getWalletFile(name)), coinWallet, new SecureString(""));
             }
+            return;
+        }
+
+        WalletPasswordDialog dlg = new WalletPasswordDialog(masterWallet.getName(), WalletPasswordDialog.PasswordRequirement.LOAD);
+        dlg.initOwner(rootStack.getScene().getWindow());
+        Optional<SecureString> password = dlg.showAndWait();
+        if(password.isEmpty()) {
+            return;
+        }
+
+        //The decrypt service clears the password it is given
+        SecureString newWalletPassword = new SecureString(password.get());
+        String walletId = selectedWalletForm.getWalletId();
+        coinWalletDecryptService = new Storage.DecryptWalletService(copy, password.get());
+        coinWalletDecryptService.setOnSucceeded(workerStateEvent -> {
+            EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Done"));
+            Wallet decryptedWallet = coinWalletDecryptService.getValue();
+            coinWalletDecryptService = null;
+            Wallet coinWallet;
+            try {
+                coinWallet = deriveCoinWallet(decryptedWallet, coin, name, birthDate);
+            } finally {
+                decryptedWallet.clearPrivate();
+            }
+
+            if(coinWallet == null || Storage.getExistingWallet(name) != null) {
+                newWalletPassword.clear();
+                return;
+            }
+            saveNewWallet(new Storage(Storage.getWalletFile(name)), coinWallet, newWalletPassword);
+        });
+        coinWalletDecryptService.setOnFailed(workerStateEvent -> {
+            EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Failed"));
+            Throwable exception = coinWalletDecryptService.getException();
+            coinWalletDecryptService = null;
+            newWalletPassword.clear();
+            showErrorDialog("Incorrect Password", exception.getMessage());
+        });
+        EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.START, "Decrypting wallet..."));
+        coinWalletDecryptService.start();
+    }
+
+    /** The new wallet, or null after telling the user why it could not be made. */
+    private Wallet deriveCoinWallet(Wallet decryptedSource, com.sparrowwallet.drongo.Coin coin, String name, Date birthDate) {
+        try {
+            Wallet coinWallet = SameSeedCoinWallets.derive(decryptedSource, coin, name);
+            coinWallet.setBirthDate(birthDate);
+            return coinWallet;
+        } catch(RuntimeException e) {
+            log.error("Error adding wallet for " + coin, e);
+            showErrorDialog("Cannot add wallet", e.getMessage());
+            return null;
         }
     }
 
