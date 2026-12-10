@@ -31,7 +31,7 @@ public class FeeRangeSlider extends Slider {
         setLabelFormatter(new StringConverter<>() {
             @Override
             public String toString(Double object) {
-                Double feeRate = AppServices.getLongFeeRatesRange().get(object.intValue());
+                Double feeRate = AppServices.feeRateAtTick(AppServices.getLongFeeRatesRange(), object);
                 UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
                 if(isLongFeeRange() && feeRate >= 1000) {
                     return format.formatDecimalValue(feeRate / 1000, 0) + "k";

@@ -942,6 +942,14 @@ public class AppServices {
         }
     }
 
+    /**
+     * The fee rate a slider tick stands for. The ranges change length with the connected coin and its server's minimum fee,
+     * and a layout pass can still ask for a tick of the range the slider was last sized for, so the tick is kept within this one.
+     */
+    public static Double feeRateAtTick(List<Double> range, double tick) {
+        return range.get(Math.max(0, Math.min((int)tick, range.size() - 1)));
+    }
+
     public static List<Double> getFeeRatesRange() {
         if(minimumRelayFeeRate == null || minimumRelayFeeRate >= Transaction.DEFAULT_MIN_RELAY_FEE) {
             List<Double> base = baseFeeRatesRange();
