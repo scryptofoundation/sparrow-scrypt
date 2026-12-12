@@ -10,6 +10,7 @@ import com.sparrowwallet.drongo.psbt.PSBT;
 import com.sparrowwallet.drongo.psbt.PSBTParseException;
 import com.sparrowwallet.drongo.wallet.*;
 import com.sparrowwallet.sparrow.AppServices;
+import com.sparrowwallet.sparrow.ConnectionPolicy;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.ConnectionEvent;
 import com.sparrowwallet.sparrow.event.DisconnectionEvent;
@@ -49,12 +50,6 @@ public class MwebServer {
     }
 
     private void start() {
-        //MWEB (Mimblewimble Extension Blocks) is Litecoin-only. On chains without it - every merge-mined
-        //Scrypto chain except Litecoin - never launch the native MWEB daemon or its scanners.
-        if(!Coin.get().isMwebSupported()) {
-            return;
-        }
-
         var chain = Network.get().getName();
         var dataDir = Storage.getDataDir().toPath().resolve("mweb");
         try {
@@ -98,14 +93,21 @@ public class MwebServer {
         }
     }
 
+    //MWEB (Mimblewimble Extension Blocks) is Litecoin-only. On chains without it - every merge-mined Scrypto chain except Litecoin - the
+    //native MWEB daemon and its scanners are never launched. Several coins are connected at once, so it is the coin of the connection that
+    //is asked, not the coin in front: Dogecoin connecting must not start the daemon, and Dogecoin disconnecting must not stop Litecoin's
     @Subscribe
     public void connection(ConnectionEvent event) {
-        start();
+        if(ConnectionPolicy.isMwebConnection(event.getCoin(), Coin.getGlobal())) {
+            start();
+        }
     }
 
     @Subscribe
     public void disconnection(DisconnectionEvent event) {
-        stop();
+        if(ConnectionPolicy.isMwebConnection(event.getCoin(), Coin.getGlobal())) {
+            stop();
+        }
     }
 
     public Transaction create(Wallet wallet, Map<BlockTransactionHashIndex, WalletNode> utxos,

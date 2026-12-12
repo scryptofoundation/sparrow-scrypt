@@ -96,6 +96,16 @@ public class TcpTransport implements CloseableTransport, TimeoutCounter {
         this(server, null);
     }
 
+    /** The coin whose server this transport connects to, under which what the server pushes is posted. Set before the reader starts. */
+    public void setCoin(com.sparrowwallet.drongo.Coin coin) {
+        subscriptionService.setCoin(coin);
+    }
+
+    /** The coin whose server this transport connects to, or null where it was not opened for a coin's connection. */
+    public com.sparrowwallet.drongo.Coin getCoin() {
+        return subscriptionService.getCoin();
+    }
+
     /**
      * The IP address of the node this transport is connected to, read from the open socket (no DNS lookup), or null
      * when not connected. Through a proxy this is not the node's address, so callers should not show it then.

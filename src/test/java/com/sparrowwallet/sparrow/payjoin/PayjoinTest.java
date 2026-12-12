@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.payjoin;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.OutputDescriptor;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.policy.PolicyType;
@@ -85,8 +86,16 @@ public class PayjoinTest {
                 Wallet wallet = OutputDescriptor.getOutputDescriptor("wpkh([d34db33f/84h/0h/0h]" + WATCH_ONLY_XPUB + "/0/*)").toWallet();
                 BitcoinURI payjoinURI = new BitcoinURI(BitcoinURI.getUriScheme() + ":" + ScriptType.P2WPKH.getAddress(PAYMENT_KEY.getPubKeyHash()) + "?pj=http://" + RECEIVER_ONION + "/pj");
                 Payjoin payjoin = new Payjoin(payjoinURI, wallet, getOriginalPSBT());
-                PayjoinReceiverException thrown = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20),
-                        () -> Assertions.assertThrows(PayjoinReceiverException.class, () -> payjoin.requestPayjoinPSBT(true)));
+                //The timeout runs the request on a thread of its own. The request reads the minimum relay fee rate of the coin its thread is
+                //scoped to, as the service that makes it in the app is, so that thread is given the scope
+                PayjoinReceiverException thrown = Assertions.assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+                    Coin previous = Coin.beginScope(Coin.getGlobal());
+                    try {
+                        return Assertions.assertThrows(PayjoinReceiverException.class, () -> payjoin.requestPayjoinPSBT(true));
+                    } finally {
+                        Coin.endScope(previous);
+                    }
+                });
                 Assertions.assertTrue(thrown.getMessage().contains("HTTP 307"), thrown.getMessage());
                 Assertions.assertEquals(List.of(RECEIVER_ONION + ":80"), receiver.connectTargets);
             } finally {

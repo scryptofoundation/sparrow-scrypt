@@ -226,8 +226,9 @@ public final class MoveInDialog {
         area.setWrapText(true);
         area.setPrefRowCount(12);
         area.setPrefColumnCount(60);
-        FeeRangeSlider feeRange = new FeeRangeSlider();
-        feeRange.setFeeRate(AppServices.getDefaultFeeRate());
+        //Everything moved in is Litecoin's, as the lookup above is
+        FeeRangeSlider feeRange = new FeeRangeSlider(Coin.LITECOIN);
+        feeRange.setFeeRate(AppServices.getDefaultFeeRate(Coin.LITECOIN));
         Label feeLabel = new Label(String.format("Fee rate: %.2f lit/vB", feeRange.getFeeRate()));
         feeRange.valueProperty().addListener((o, a, b) -> feeLabel.setText(String.format("Fee rate: %.2f lit/vB", feeRange.getFeeRate())));
         VBox content = new VBox(10, area, feeRange, feeLabel);
@@ -243,7 +244,7 @@ public final class MoveInDialog {
 
         Transaction transaction;
         try {
-            transaction = MoveIn.sweep(found, inscriptionDestinations, runesDestination, plainDestination, feeRate.get(), AppServices.getMinimumRelayFeeRate());
+            transaction = MoveIn.sweep(found, inscriptionDestinations, runesDestination, plainDestination, feeRate.get(), AppServices.getMinimumRelayFeeRate(Coin.LITECOIN));
         } finally {
             //Signed or not, the keys are no longer needed (the caller clears them again on every other path)
             OrdWalletDump.clear(found.stream().map(MoveIn.Found::key).distinct().toList());

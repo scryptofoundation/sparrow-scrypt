@@ -278,8 +278,9 @@ public class EntryCell extends TreeTableCell<Entry, Entry> implements Confirmati
         }
         double inputSize = tx.getInputs().get(0).getLength() + (tx.getInputs().get(0).hasWitness() ? (double)tx.getInputs().get(0).getWitness().getLength() / Transaction.WITNESS_SCALE_FACTOR : 0);
         List<TxoFilter> txoFilters = List.of(new ExcludeTxoFilter(utxos), new SpentTxoFilter(blockTransaction.getHash()), new FrozenTxoFilter(), new CoinbaseTxoFilter(transactionEntry.getWallet()), new MwebPegoutTxoFilter(transactionEntry.getWallet()));
-        double feeRate = blockTransaction.getFeeRate() == null ? AppServices.getMinimumRelayFeeRate() : blockTransaction.getFeeRate();
-        List<OutputGroup> outputGroups = transactionEntry.getWallet().getGroupedUtxos(txoFilters, feeRate, AppServices.getMinimumRelayFeeRate(), Config.get().isGroupByAddress())
+        double minRelayFeeRate = AppServices.getMinimumRelayFeeRate(transactionEntry.getWallet().getCoin());
+        double feeRate = blockTransaction.getFeeRate() == null ? minRelayFeeRate : blockTransaction.getFeeRate();
+        List<OutputGroup> outputGroups = transactionEntry.getWallet().getGroupedUtxos(txoFilters, feeRate, minRelayFeeRate, Config.get().isGroupByAddress())
                 .stream().filter(outputGroup -> outputGroup.getEffectiveValue() >= 0).collect(Collectors.toList());
         Collections.shuffle(outputGroups, SECURE_RANDOM);
 
@@ -300,7 +301,7 @@ public class EntryCell extends TreeTableCell<Entry, Entry> implements Confirmati
             fee += descendantFees;
 
             //Replacement tx fees must be greater than the original tx fees by its minimum relay cost
-            fee += (long)Math.ceil(vSize * AppServices.getMinimumRelayFeeRate());
+            fee += (long)Math.ceil(vSize * minRelayFeeRate);
         }
         Long rbfFee = fee;
 
@@ -426,8 +427,9 @@ public class EntryCell extends TreeTableCell<Entry, Entry> implements Confirmati
         double vSize = inputSize + txOutput.getLength();
 
         List<TxoFilter> txoFilters = List.of(new ExcludeTxoFilter(List.of(cpfpUtxo)), new SpentTxoFilter(), new FrozenTxoFilter(), new CoinbaseTxoFilter(transactionEntry.getWallet()), new MwebPegoutTxoFilter(transactionEntry.getWallet()));
-        double feeRate = blockTransaction.getFeeRate() == null ? AppServices.getMinimumRelayFeeRate() : blockTransaction.getFeeRate();
-        List<OutputGroup> outputGroups = transactionEntry.getWallet().getGroupedUtxos(txoFilters, feeRate, AppServices.getMinimumRelayFeeRate(), Config.get().isGroupByAddress())
+        double minRelayFeeRate = AppServices.getMinimumRelayFeeRate(transactionEntry.getWallet().getCoin());
+        double feeRate = blockTransaction.getFeeRate() == null ? minRelayFeeRate : blockTransaction.getFeeRate();
+        List<OutputGroup> outputGroups = transactionEntry.getWallet().getGroupedUtxos(txoFilters, feeRate, minRelayFeeRate, Config.get().isGroupByAddress())
                 .stream().filter(outputGroup -> outputGroup.getEffectiveValue() >= 0).collect(Collectors.toList());
         Collections.shuffle(outputGroups, SECURE_RANDOM);
 

@@ -322,6 +322,11 @@ public class UtxosController extends WalletFormController implements Initializab
 
     @Subscribe
     private void connectionFailed(ConnectionFailedEvent event) {
+        //Only the failure of this wallet's own coin has stopped its load: the connections of the other coins are their own
+        if(event.getCoin() != null && event.getCoin() != walletForm.getWallet().getCoin()) {
+            return;
+        }
+
         walletHistoryStatus(new WalletHistoryStatusEvent(walletForm.getWallet(), false));
     }
 

@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.protocol.Script;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
@@ -22,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * anywhere. It is worked out here from the transactions funding the inputs wherever the wallet holds them all, since the number reaches the user as
  * the fee an RBF or CPFP is built from.
  */
+@ExtendWith(TestCoinScope.class)
 public class TransactionFeeTest {
     private static final String P2PKH_SCRIPT = "76a914000000000000000000000000000000000000000088ac";
 

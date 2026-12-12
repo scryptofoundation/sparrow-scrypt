@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.sparrowwallet.drongo.ExtendedKey;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.KeyPurpose;
@@ -39,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+@ExtendWith(TestCoinScope.class)
 public class ElectrumServerTest {
     @TempDir
     private static Path tempHome;
@@ -67,6 +70,8 @@ public class ElectrumServerTest {
     @BeforeEach
     public void setUp() {
         Network.set(Network.MAINNET);
+        //What the tests below tell ElectrumServer about a tip or a reorg is kept on a registered connection
+        TestConnection.get();
     }
 
     @Test
@@ -205,10 +210,10 @@ public class ElectrumServerTest {
      */
     @Test
     public void doesNotVerifyAgainstAServerBelowTheLastPin() {
-        ServerCapability previousCapability = ElectrumServer.serverCapability;
+        ServerCapability previousCapability = TestConnection.get().serverCapability;
         ServerType previousServerType = Config.get().getServerType();
         try {
-            ElectrumServer.serverCapability = new ServerCapability(false, false, false);
+            TestConnection.get().serverCapability = new ServerCapability(false, false, false);
             Config.get().setServerType(ServerType.ELECTRUM_SERVER);
             int maxCheckpointHeight = Network.MAINNET.getHeaderCheckpoints().getMaxHeight();
             BlockHeader header = Network.MAINNET.getGenesisHeader();
@@ -223,11 +228,11 @@ public class ElectrumServerTest {
             AppServices.setAnnouncedTip(new ChainTip(maxCheckpointHeight, header));
             assertTrue(ElectrumServer.isVerifyingTransactions());
 
-            ElectrumServer.serverCapability.withMerkleProofs(false);
+            TestConnection.get().serverCapability.withMerkleProofs(false);
             assertFalse(ElectrumServer.isVerifyingTransactions());
         } finally {
             Config.get().setServerType(previousServerType);
-            ElectrumServer.serverCapability = previousCapability;
+            TestConnection.get().serverCapability = previousCapability;
             AppServices.setAnnouncedTip(null);
         }
     }
@@ -239,10 +244,10 @@ public class ElectrumServerTest {
      */
     @Test
     public void verifiesAgainstAMandatoryServerHoweverLowItSaysItIs() {
-        ServerCapability previousCapability = ElectrumServer.serverCapability;
+        ServerCapability previousCapability = TestConnection.get().serverCapability;
         ServerType previousServerType = Config.get().getServerType();
         try {
-            ElectrumServer.serverCapability = new ServerCapability(false, false, false);
+            TestConnection.get().serverCapability = new ServerCapability(false, false, false);
             Config.get().setServerType(ServerType.PUBLIC_ELECTRUM_SERVER);
             assertTrue(ElectrumServer.isVerificationMandatory());
 
@@ -250,7 +255,7 @@ public class ElectrumServerTest {
             assertTrue(ElectrumServer.isVerifyingTransactions());
         } finally {
             Config.get().setServerType(previousServerType);
-            ElectrumServer.serverCapability = previousCapability;
+            TestConnection.get().serverCapability = previousCapability;
             AppServices.setAnnouncedTip(null);
         }
     }
@@ -270,7 +275,7 @@ public class ElectrumServerTest {
             //The regression that would go unnoticed: a genuine current header paired with a height a couple of thousand blocks back
             assertNotNull(ElectrumServer.getAnnouncedTipValidationError(tip(maxCheckpointHeight - 2000, BLOCK_800000_HEADER_HEX)));
         } finally {
-            ElectrumServer.tipReachedCheckpoints = false;
+            TestConnection.get().tipReachedCheckpoints = false;
         }
     }
 
@@ -283,7 +288,7 @@ public class ElectrumServerTest {
         int maxCheckpointHeight = Network.MAINNET.getHeaderCheckpoints().getMaxHeight();
         try {
             //Nothing announced yet, as at the first announcement of a session
-            ElectrumServer.tipReachedCheckpoints = false;
+            TestConnection.get().tipReachedCheckpoints = false;
             assertNull(ElectrumServer.getAnnouncedTipValidationError(tip(maxCheckpointHeight - 2000, BLOCK_800000_HEADER_HEX)));
 
             ElectrumServer.updateTipReceived(tip(maxCheckpointHeight - 2000, BLOCK_800000_HEADER_HEX));
@@ -294,7 +299,7 @@ public class ElectrumServerTest {
             ElectrumServer.updateTipReceived(tip(maxCheckpointHeight + 2, BLOCK_800000_HEADER_HEX));
             assertNull(ElectrumServer.getAnnouncedTipValidationError(tip(maxCheckpointHeight + 1, BLOCK_800000_HEADER_HEX)));
         } finally {
-            ElectrumServer.tipReachedCheckpoints = false;
+            TestConnection.get().tipReachedCheckpoints = false;
         }
     }
 
@@ -311,10 +316,10 @@ public class ElectrumServerTest {
             AppServices.setAnnouncedTip(new ChainTip(maxCheckpointHeight + 100, Network.MAINNET.getGenesisHeader()));
 
             //Connecting to a server still catching up, which clears the record where the reading thread is started
-            ElectrumServer.tipReachedCheckpoints = false;
+            TestConnection.get().tipReachedCheckpoints = false;
             assertNull(ElectrumServer.getAnnouncedTipValidationError(tip(maxCheckpointHeight - 2000, BLOCK_800000_HEADER_HEX)));
         } finally {
-            ElectrumServer.tipReachedCheckpoints = false;
+            TestConnection.get().tipReachedCheckpoints = false;
             AppServices.setAnnouncedTip(null);
         }
     }
@@ -329,16 +334,16 @@ public class ElectrumServerTest {
         long staleSince = System.currentTimeMillis() - 3 * 60 * 60 * 1000;
         try {
             ElectrumServer.updateTipReceived(tip(maxCheckpointHeight, BLOCK_800000_HEADER_HEX));
-            ElectrumServer.lastTipReceivedAt = staleSince;
+            TestConnection.get().lastTipReceivedAt = staleSince;
 
             ElectrumServer.updateTipReceived(tip(maxCheckpointHeight, BLOCK_800000_HEADER_HEX));
-            assertEquals(staleSince, ElectrumServer.lastTipReceivedAt);
+            assertEquals(staleSince, TestConnection.get().lastTipReceivedAt);
 
             ElectrumServer.updateTipReceived(tip(maxCheckpointHeight + 1, GENESIS_HEADER_HEX));
-            assertTrue(ElectrumServer.lastTipReceivedAt > staleSince);
+            assertTrue(TestConnection.get().lastTipReceivedAt > staleSince);
         } finally {
-            ElectrumServer.tipReachedCheckpoints = false;
-            ElectrumServer.lastTipReceivedAt = 0;
+            TestConnection.get().tipReachedCheckpoints = false;
+            TestConnection.get().lastTipReceivedAt = 0;
         }
     }
 
@@ -348,10 +353,10 @@ public class ElectrumServerTest {
      */
     @Test
     public void stopsVerifyingWhereTheConfigTurnsItOff() {
-        ServerCapability previousCapability = ElectrumServer.serverCapability;
+        ServerCapability previousCapability = TestConnection.get().serverCapability;
         ServerType previousServerType = Config.get().getServerType();
         try {
-            ElectrumServer.serverCapability = new ServerCapability(false, false, false);
+            TestConnection.get().serverCapability = new ServerCapability(false, false, false);
             Config.get().setServerType(ServerType.PUBLIC_ELECTRUM_SERVER);
             assertTrue(Config.get().isVerifyTransactions());
             assertTrue(ElectrumServer.isVerifyingTransactions());
@@ -363,7 +368,7 @@ public class ElectrumServerTest {
         } finally {
             Config.get().setVerifyTransactions(true);
             Config.get().setServerType(previousServerType);
-            ElectrumServer.serverCapability = previousCapability;
+            TestConnection.get().serverCapability = previousCapability;
             AppServices.setAnnouncedTip(null);
         }
     }
@@ -375,11 +380,11 @@ public class ElectrumServerTest {
      */
     @Test
     public void doesNotVerifyAgainstTheUsersOwnNode() {
-        ServerCapability previousCapability = ElectrumServer.serverCapability;
+        ServerCapability previousCapability = TestConnection.get().serverCapability;
         ServerType previousServerType = Config.get().getServerType();
         try {
-            ElectrumServer.serverCapability = new ServerCapability(false, true, true);
-            assertTrue(ElectrumServer.serverCapability.supportsMerkleProofs());
+            TestConnection.get().serverCapability = new ServerCapability(false, true, true);
+            assertTrue(TestConnection.get().serverCapability.supportsMerkleProofs());
 
             Config.get().setServerType(ServerType.ELECTRUM_SERVER);
             assertTrue(ElectrumServer.isVerifyingTransactions());
@@ -389,7 +394,7 @@ public class ElectrumServerTest {
             assertFalse(ElectrumServer.isVerificationMandatory());
         } finally {
             Config.get().setServerType(previousServerType);
-            ElectrumServer.serverCapability = previousCapability;
+            TestConnection.get().serverCapability = previousCapability;
             AppServices.setAnnouncedTip(null);
         }
     }
@@ -418,7 +423,7 @@ public class ElectrumServerTest {
     @AfterEach
     public void tearDown() throws Exception {
         //The reorg tests above invalidate script hashes, which is the one piece of static state they leave behind
-        ElectrumServer.reorgInvalidatedScriptHashes.clear();
+        TestConnection.get().reorgInvalidatedScriptHashes.clear();
         Network.set(null);
     }
 }

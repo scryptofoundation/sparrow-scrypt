@@ -462,13 +462,15 @@ public class PrivateKeySweepDialog extends Dialog<Transaction> {
 
         double feeRate = feeRange.getFeeRate();
         long fee = (long)Math.ceil(noFeeTransaction.getVirtualSize() * feeRate);
-        if(feeRate == AppServices.getMinimumRelayFeeRate() && feeRate > 0d) {
+        //The relay floor of the chain the outputs were looked up on
+        double minRelayFeeRate = coin == null ? AppServices.getMinimumRelayFeeRate() : AppServices.getMinimumRelayFeeRate(coin);
+        if(feeRate == minRelayFeeRate && feeRate > 0d) {
             fee++;
         }
 
         long dustThreshold = destAddress.getScriptType().getDustThreshold(sweepOutput, Transaction.DUST_RELAY_TX_FEE);
         if(total - fee <= dustThreshold) {
-            feeRate = AppServices.getMinimumRelayFeeRate();
+            feeRate = minRelayFeeRate;
             fee = (long)Math.ceil(noFeeTransaction.getVirtualSize() * feeRate) + (feeRate > 0d ? 1 : 0);
 
             if(total - fee <= dustThreshold) {

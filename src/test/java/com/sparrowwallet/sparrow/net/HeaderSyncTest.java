@@ -1,7 +1,10 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.github.arteam.simplejsonrpc.client.Transport;
 import com.google.common.net.HostAndPort;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.protocol.BlockHeader;
@@ -53,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Regtest is the only network whose proof of work target a synthetic chain can be mined against, and its empty checkpoints anchor the store at the
  * genesis header, so every height here is one the store itself serves.
  */
+@ExtendWith(TestCoinScope.class)
 public class HeaderSyncTest {
     //Mainnet heights 32248 to 32255, the close of difficulty period 15, whose last header is the compiled in pin at height 32255
     private static final List<BlockHeader> PERIOD_15_CLOSE = Stream.of(
@@ -97,14 +101,14 @@ public class HeaderSyncTest {
             }
         }
 
-        ElectrumServer.headerStore = null;
-        ElectrumServer.lastReorgForkHeight = Integer.MAX_VALUE;
-        ElectrumServer.verifiedHistoricalHeaders.clear();
-        ElectrumServer.retrievedBlockHeaders.clear();
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
+        TestConnection.get().headerStore = null;
+        TestConnection.get().lastReorgForkHeight = Integer.MAX_VALUE;
+        TestConnection.get().verifiedHistoricalHeaders.clear();
+        TestConnection.get().retrievedBlockHeaders.clear();
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
         //The fake answers without the transport, but getTransport() would otherwise build one from the configured server
-        ElectrumServer.transport = new UnusedTransport();
+        TestConnection.get().transport = new UnusedTransport();
         listener = new ChainReorgListener();
         EventManager.get().register(listener);
     }
@@ -112,12 +116,12 @@ public class HeaderSyncTest {
     @AfterEach
     public void tearDown() {
         EventManager.get().unregister(listener);
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.headerStore = null;
-        ElectrumServer.lastReorgForkHeight = Integer.MAX_VALUE;
-        ElectrumServer.verifiedHistoricalHeaders.clear();
-        ElectrumServer.retrievedBlockHeaders.clear();
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().headerStore = null;
+        TestConnection.get().lastReorgForkHeight = Integer.MAX_VALUE;
+        TestConnection.get().verifiedHistoricalHeaders.clear();
+        TestConnection.get().retrievedBlockHeaders.clear();
         AppServices.setAnnouncedTip(null);
         Network.set(null);
     }
@@ -140,9 +144,9 @@ public class HeaderSyncTest {
         new ElectrumServer().syncHeaders(new ChainTip(10, branch.getLast()));
 
         assertEquals(9, listener.getForkHeight());
-        assertEquals(chain.get(7), ElectrumServer.retrievedBlockHeaders.get(8));      //below the fork, still the chain the store keeps
-        assertEquals(chain.get(8), ElectrumServer.retrievedBlockHeaders.get(9));
-        assertNull(ElectrumServer.retrievedBlockHeaders.get(10));                     //the replaced block, dropped with the header it came from
+        assertEquals(chain.get(7), TestConnection.get().retrievedBlockHeaders.get(8));      //below the fork, still the chain the store keeps
+        assertEquals(chain.get(8), TestConnection.get().retrievedBlockHeaders.get(9));
+        assertNull(TestConnection.get().retrievedBlockHeaders.get(10));                     //the replaced block, dropped with the header it came from
     }
 
     /**
@@ -160,7 +164,7 @@ public class HeaderSyncTest {
 
         assertEquals(10, store.getTipHeight());
         assertEquals(branch.getLast().getHash(), store.getTipHash());
-        assertEquals(9, ElectrumServer.lastReorgForkHeight);
+        assertEquals(9, TestConnection.get().lastReorgForkHeight);
         assertEquals(9, listener.getForkHeight());
         assertEquals(1, fake.getChunkRequests());
     }
@@ -179,7 +183,7 @@ public class HeaderSyncTest {
         assertEquals(10, store.getTipHeight());
         assertEquals(chain.getLast().getHash(), store.getTipHash());
         assertEquals(chain.get(5).getHash(), store.getHeader(6).getHash());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertNull(listener.getForkHeight());
     }
 
@@ -199,7 +203,7 @@ public class HeaderSyncTest {
 
         assertEquals(150, store.getTipHeight());
         assertEquals(chain.getLast().getHash(), store.getTipHash());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertNull(listener.getForkHeight());
     }
 
@@ -220,7 +224,7 @@ public class HeaderSyncTest {
         assertEquals(160, store.getTipHeight());
         assertEquals(branch.getLast().getHash(), store.getTipHash());
         assertEquals(branch.get(9).getHash(), store.getHeader(10).getHash());
-        assertEquals(9, ElectrumServer.lastReorgForkHeight);
+        assertEquals(9, TestConnection.get().lastReorgForkHeight);
         assertEquals(9, listener.getForkHeight());
         //The chunk that found the divergence, the window that found the fork, and the forward chunk from the reconciled tip
         assertEquals(3, fake.getChunkRequests());
@@ -269,7 +273,7 @@ public class HeaderSyncTest {
         assertEquals(10, store.getTipHeight());
         assertEquals(chain.getLast().getHash(), store.getTipHash());
         assertEquals(chain.get(5).getHash(), store.getHeader(6).getHash());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertNull(listener.getForkHeight());
     }
 
@@ -290,7 +294,7 @@ public class HeaderSyncTest {
         assertEquals(branch.get(10).getHash(), verified.getHash());
         assertEquals(12, store.getTipHeight());
         assertEquals(branch.get(5).getHash(), store.getHeader(6).getHash());
-        assertEquals(5, ElectrumServer.lastReorgForkHeight);
+        assertEquals(5, TestConnection.get().lastReorgForkHeight);
         assertEquals(5, listener.getForkHeight());
     }
 
@@ -311,7 +315,7 @@ public class HeaderSyncTest {
         assertEquals(branch.get(149).getHash(), verified.getHash());
         assertEquals(160, store.getTipHeight());
         assertEquals(branch.get(9).getHash(), store.getHeader(10).getHash());
-        assertEquals(9, ElectrumServer.lastReorgForkHeight);
+        assertEquals(9, TestConnection.get().lastReorgForkHeight);
         assertEquals(9, listener.getForkHeight());
     }
 
@@ -332,12 +336,12 @@ public class HeaderSyncTest {
         assertEquals(201, store.getTipHeight());
         assertEquals(reachable.getLast().getHash(), store.getTipHash());
         assertEquals(reachable.get(101).getHash(), store.getHeader(102).getHash());
-        assertEquals(101, ElectrumServer.lastReorgForkHeight);
+        assertEquals(101, TestConnection.get().lastReorgForkHeight);
         assertEquals(101, listener.getForkHeight());
 
         //One header deeper the fork falls outside the window, and nothing of it can be linked to what the store holds
-        ElectrumServer.headerStore = null;
-        ElectrumServer.lastReorgForkHeight = Integer.MAX_VALUE;
+        TestConnection.get().headerStore = null;
+        TestConnection.get().lastReorgForkHeight = Integer.MAX_VALUE;
         for(File file : Storage.getHeadersDir().listFiles()) {
             assertTrue(file.delete());
         }
@@ -350,7 +354,7 @@ public class HeaderSyncTest {
         assertTrue(e.getMessage().contains("shares no fork point"), e.getMessage());
         assertEquals(200, reseeded.getTipHeight());
         assertEquals(chain.getLast().getHash(), reseeded.getTipHash());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
     }
 
     /**
@@ -429,10 +433,17 @@ public class HeaderSyncTest {
         fake.setResponseDelayMillis(50);
 
         CyclicBarrier barrier = new CyclicBarrier(2);
+        //Each thread is scoped to the coin of the connection it syncs, as the header sync service and a wallet history thread are
+        Coin coin = CoinConnections.currentCoin();
         Callable<Void> sync = () -> {
-            barrier.await(10, TimeUnit.SECONDS);
-            new ElectrumServer().syncHeadersTo(height);
-            return null;
+            Coin previous = Coin.beginScope(coin);
+            try {
+                barrier.await(10, TimeUnit.SECONDS);
+                new ElectrumServer().syncHeadersTo(height);
+                return null;
+            } finally {
+                Coin.endScope(previous);
+            }
         };
 
         ExecutorService executorService = Executors.newFixedThreadPool(2);
@@ -486,7 +497,7 @@ public class HeaderSyncTest {
         assertNotNull(verified);
         assertEquals(chain.getLast().getHash(), verified.getHash());
         assertEquals(chain.getLast().getHash(), store.getTipHash());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertNull(listener.getForkHeight());
     }
 
@@ -622,7 +633,7 @@ public class HeaderSyncTest {
         assertEquals(32250, fake.getLastStartHeight());
         assertEquals(6, fake.getLastCount());
         assertEquals(1, fake.getChunkRequests());
-        assertEquals(Network.MAINNET.getHeaderCheckpoints().getHash(32255), ElectrumServer.verifiedHistoricalHeaders.get(32255).getHash());
+        assertEquals(Network.MAINNET.getHeaderCheckpoints().getHash(32255), TestConnection.get().verifiedHistoricalHeaders.get(32255).getHash());
 
         //A second height inside the range it already holds costs nothing
         assertEquals(PERIOD_15_CLOSE.get(5).getHash(), new ElectrumServer().getVerifiedHeader(32253).getHash());
@@ -694,7 +705,7 @@ public class HeaderSyncTest {
     public void prefetchesTheHeightsAboveAnAlreadyVerifiedHeaderInThePeriod() throws Exception {
         Network.set(Network.MAINNET);
         FakeElectrumServerRpc fake = serveFrom(PERIOD_15_CLOSE, 32248);
-        ElectrumServer.verifiedHistoricalHeaders.put(32253, PERIOD_15_CLOSE.get(5));
+        TestConnection.get().verifiedHistoricalHeaders.put(32253, PERIOD_15_CLOSE.get(5));
 
         new ElectrumServer().prefetchVerifiedHeaders(List.of(32249, 32254));
 
@@ -720,7 +731,7 @@ public class HeaderSyncTest {
 
         new ElectrumServer().prefetchVerifiedHeaders(List.of(32250));
 
-        assertTrue(ElectrumServer.verifiedHistoricalHeaders.isEmpty());
+        assertTrue(TestConnection.get().verifiedHistoricalHeaders.isEmpty());
     }
 
     /**
@@ -748,12 +759,12 @@ public class HeaderSyncTest {
         serveFrom(tampered, 32248);
 
         assertNull(new ElectrumServer().getVerifiedHeader(32250));
-        assertTrue(ElectrumServer.verifiedHistoricalHeaders.isEmpty());
+        assertTrue(TestConnection.get().verifiedHistoricalHeaders.isEmpty());
     }
 
     private static FakeElectrumServerRpc serveFrom(List<BlockHeader> chain, int baseHeight) {
         FakeElectrumServerRpc fake = new FakeElectrumServerRpc(chain, baseHeight);
-        ElectrumServer.electrumServerRpc = fake;
+        TestConnection.get().electrumServerRpc = fake;
 
         return fake;
     }
@@ -786,7 +797,7 @@ public class HeaderSyncTest {
         List<BlockHeader> chain = mineChain(Network.REGTEST.getGenesisHeader(), 12, CHAIN_TIME);
         HeaderStore store = seedStore(chain, 10);
         FakeElectrumServerRpc fake = serve(chain);
-        ElectrumServer.transport = null;
+        TestConnection.get().transport = null;
 
         runOffThread(() -> {
             ElectrumServer.HeaderSyncService.syncAnnouncedHeaders(new ChainTip(12, chain.get(11)));
@@ -825,31 +836,41 @@ public class HeaderSyncTest {
     @Test
     public void refusesATipFromAMandatoryServerWithoutTheHeadersCall() throws Exception {
         Network.set(Network.MAINNET);
-        ServerCapability previousCapability = ElectrumServer.serverCapability;
+        ServerCapability previousCapability = TestConnection.get().serverCapability;
         ServerType previousServerType = Config.get().getServerType();
         try {
             FakeElectrumServerRpc fake = serve(List.of());
             fake.setFailure(new UnsupportedMethodException("blockchain.block.headers", new IllegalStateException()));
             ChainTip tip = new ChainTip(Network.MAINNET.getHeaderCheckpoints().getMaxHeight() + 10, Network.MAINNET.getGenesisHeader());
 
-            ElectrumServer.serverCapability = new ServerCapability(false, false, false);
+            TestConnection.get().serverCapability = new ServerCapability(false, false, false);
             Config.get().setServerType(ServerType.PUBLIC_ELECTRUM_SERVER);
             assertThrows(UnsupportedMethodException.class, () -> ElectrumServer.HeaderSyncService.syncAnnouncedHeaders(tip));
-            assertTrue(ElectrumServer.serverCapability.supportsMerkleProofs());
+            assertTrue(TestConnection.get().serverCapability.supportsMerkleProofs());
 
             Config.get().setServerType(ServerType.ELECTRUM_SERVER);
             ElectrumServer.HeaderSyncService.syncAnnouncedHeaders(tip);
-            assertFalse(ElectrumServer.serverCapability.supportsMerkleProofs());
+            assertFalse(TestConnection.get().serverCapability.supportsMerkleProofs());
         } finally {
             Config.get().setServerType(previousServerType);
-            ElectrumServer.serverCapability = previousCapability;
+            TestConnection.get().serverCapability = previousCapability;
         }
     }
 
+    //Off the test thread, and scoped to the coin of the announced tip as a run of the header sync service is
     private static void runOffThread(Callable<Void> task) throws Exception {
+        Coin coin = CoinConnections.currentCoin();
+        Callable<Void> scoped = () -> {
+            Coin previous = Coin.beginScope(coin);
+            try {
+                return task.call();
+            } finally {
+                Coin.endScope(previous);
+            }
+        };
         ExecutorService executorService = Executors.newSingleThreadExecutor();
         try {
-            executorService.submit(task).get(30, TimeUnit.SECONDS);
+            executorService.submit(scoped).get(30, TimeUnit.SECONDS);
         } finally {
             executorService.shutdownNow();
         }
@@ -866,7 +887,7 @@ public class HeaderSyncTest {
 
     private static FakeElectrumServerRpc serve(List<BlockHeader> chain) {
         FakeElectrumServerRpc fake = new FakeElectrumServerRpc(chain);
-        ElectrumServer.electrumServerRpc = fake;
+        TestConnection.get().electrumServerRpc = fake;
 
         return fake;
     }

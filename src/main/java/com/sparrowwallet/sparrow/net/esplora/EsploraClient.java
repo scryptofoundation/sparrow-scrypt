@@ -36,25 +36,111 @@ public class EsploraClient {
     //the proxy, not locally). Null for a direct connection.
     private final com.sparrowwallet.sparrow.net.HttpClientService proxiedClient;
 
+    //Shared with every other client of the same host: see HostRequestLimiter
+    private final HostRequestLimiter limiter;
+    private final HostRequestLimiter.Sleeper sleeper;
+    private final java.util.function.DoubleSupplier jitter;
+    //Whether the calling thread is the application thread, which is never made to wait here
+    private final java.util.function.BooleanSupplier applicationThread;
+
     public EsploraClient(String baseUrl) {
         this(baseUrl, null);
     }
 
     public EsploraClient(String baseUrl, com.sparrowwallet.sparrow.net.HttpClientService proxiedClient) {
+        this(baseUrl, proxiedClient, HostRequestLimiter.forUrl(baseUrl), java.util.concurrent.TimeUnit.NANOSECONDS::sleep,
+                () -> java.util.concurrent.ThreadLocalRandom.current().nextDouble(), javafx.application.Platform::isFxApplicationThread);
+    }
+
+    /** With the limiter, the sleeper and the jitter given, so that tests neither wait nor share a limiter. */
+    EsploraClient(String baseUrl, com.sparrowwallet.sparrow.net.HttpClientService proxiedClient, HostRequestLimiter limiter, HostRequestLimiter.Sleeper sleeper,
+                  java.util.function.DoubleSupplier jitter, java.util.function.BooleanSupplier applicationThread) {
         //Trim a trailing slash so path joins are predictable.
         this.baseUrl = baseUrl.endsWith("/") ? baseUrl.substring(0, baseUrl.length() - 1) : baseUrl;
         this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
         this.proxiedClient = proxiedClient;
+        this.limiter = limiter;
+        this.sleeper = sleeper;
+        this.jitter = jitter;
+        this.applicationThread = applicationThread;
     }
 
     public boolean isProxied() {
         return proxiedClient != null;
     }
 
-    private record Response(int status, String body) {}
+    /** Whether this server has said, at any time since the app started, that it limits requests. */
+    public boolean isLimited() {
+        return limiter.isLimited();
+    }
 
-    /** One request through whichever transport this client uses. A null body is a GET, otherwise a text/plain POST. */
+    //retryAfterMillis is what a Retry-After header asked for, or null. The app's proxied client does not pass the headers on
+    private record Response(int status, String body, Long retryAfterMillis) {}
+
+    /**
+     * One request through whichever transport this client uses. A null body is a GET, otherwise a text/plain POST.
+     * <p>
+     * The request waits its turn with the others to the same host, and one the server refused as too many (HTTP 429) or failed (5xx, or no
+     * connection) is made again after a growing delay, a bounded number of times: see EsploraRetry. After that the answer or the failure is
+     * returned as it always was. The waits are made on the calling thread, a worker, and the turn is given up before each of them. On the
+     * application thread nothing waits: the request is made once and at once.
+     */
     private Response send(String path, String postBody) throws Exception {
+        if(applicationThread.getAsBoolean()) {
+            return sendOnce(path, postBody);
+        }
+
+        for(int attempt = 0; ; attempt++) {
+            if(Thread.currentThread().isInterrupted()) {
+                throw new EsploraException("Interrupted before request " + path);
+            }
+
+            Response response = null;
+            Exception failure = null;
+            limiter.acquire();
+            try {
+                response = sendOnce(path, postBody);
+            } catch(EsploraException | InterruptedException e) {
+                //Refused by this client itself, or stopped: neither is the server's doing
+                throw e;
+            } catch(Exception e) {
+                failure = e;
+            } finally {
+                limiter.release();
+            }
+
+            EsploraRetry.Kind kind = failure != null ? EsploraRetry.Kind.CONNECTION_ERROR : EsploraRetry.kindOf(response.status());
+            if(kind == EsploraRetry.Kind.ANSWER) {
+                limiter.answering();
+                return response;
+            }
+
+            Long retryAfterMillis = failure != null ? null : response.retryAfterMillis();
+            long delayMillis = EsploraRetry.delayMillis(attempt, retryAfterMillis, jitter.getAsDouble());
+            if(kind == EsploraRetry.Kind.LIMITED) {
+                //Every wallet asking this host holds off, not only this request
+                limiter.pause(Math.min(delayMillis, EsploraRetry.MAX_RETRY_AFTER_MILLIS));
+            }
+
+            int maxRetries = EsploraRetry.maxRetries(kind, postBody != null, proxiedClient != null, failure != null && EsploraRetry.isTimeout(failure), limiter.isFailing());
+            if(attempt >= maxRetries || EsploraRetry.asksTooLong(retryAfterMillis)) {
+                limiter.failing();
+                if(failure != null) {
+                    throw failure;
+                }
+                return response;
+            }
+
+            try {
+                sleeper.sleepNanos(java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(delayMillis));
+            } catch(InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new EsploraException("Interrupted waiting to retry request " + path, e);
+            }
+        }
+    }
+
+    private Response sendOnce(String path, String postBody) throws Exception {
         if(proxiedClient != null) {
             //The app's client is shared and its proxy can be changed or cleared elsewhere (Tor restarting, settings
             //changes). A client built to be proxied must never fall through to a direct connection: refuse instead.
@@ -65,11 +151,11 @@ public class EsploraClient {
                 String body = postBody == null
                         ? proxiedClient.requestJson(baseUrl + path, String.class, null) //String.class: tern returns the raw body
                         : proxiedClient.postString(baseUrl + path, null, "text/plain", postBody);
-                return new Response(200, body);
+                return new Response(200, body, null);
             } catch(Exception e) {
                 com.sparrowwallet.tern.http.client.HttpResponseException status = findStatus(e);
                 if(status != null) {
-                    return new Response(status.getStatusCode(), status.getResponseBody());
+                    return new Response(status.getStatusCode(), status.getResponseBody(), null);
                 }
                 throw e;
             }
@@ -79,7 +165,8 @@ public class EsploraClient {
         HttpRequest request = postBody == null ? builder.GET().build()
                 : builder.header("Content-Type", "text/plain").POST(HttpRequest.BodyPublishers.ofString(postBody)).build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        return new Response(response.statusCode(), response.body());
+        Long retryAfterMillis = EsploraRetry.retryAfterMillis(response.headers().firstValue("Retry-After").orElse(null), System.currentTimeMillis());
+        return new Response(response.statusCode(), response.body(), retryAfterMillis);
     }
 
     private static com.sparrowwallet.tern.http.client.HttpResponseException findStatus(Throwable e) {

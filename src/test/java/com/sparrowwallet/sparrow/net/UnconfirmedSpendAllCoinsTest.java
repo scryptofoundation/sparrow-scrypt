@@ -46,9 +46,6 @@ public class UnconfirmedSpendAllCoinsTest {
     private static Path tempHome;
 
     private final Map<Coin, ServerType> previousServerTypes = new LinkedHashMap<>();
-    private ElectrumServerRpc previousElectrumServerRpc;
-    private CloseableTransport previousTransport;
-    private ServerCapability previousServerCapability;
     private Network previousNetwork;
 
     @BeforeAll
@@ -74,12 +71,21 @@ public class UnconfirmedSpendAllCoinsTest {
                 Coin.endScope(scope);
             }
         }
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
-        ElectrumServer.electrumServerRpc = new NoServer();
-        ElectrumServer.transport = new UnusedTransport();
-        ElectrumServer.serverCapability = null;
+        //Each test puts its server behind the coin it scopes to (see begin), so nothing of an earlier test or class is left to find
+        CoinConnections.clear();
+    }
+
+    /**
+     * Scopes the thread to the coin and registers that coin's connection with a server that answers nothing behind it. A connection belongs
+     * to one coin, so every coin a test visits is given its own, where one set up before each test used to serve them all.
+     */
+    private static Coin begin(Coin coin) {
+        Coin scope = Coin.beginScope(coin);
+        CoinConnection connection = TestConnection.get();
+        connection.electrumServerRpc = new NoServer();
+        connection.transport = new UnusedTransport();
+        connection.serverCapability = null;
+        return scope;
     }
 
     @AfterEach
@@ -92,10 +98,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 Coin.endScope(scope);
             }
         }
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
-        ElectrumServer.clearPreviousServerState();
+        CoinConnections.clear();
         Network.set(previousNetwork);
     }
 
@@ -106,7 +109,7 @@ public class UnconfirmedSpendAllCoinsTest {
             for(PolicyType policyType : List.of(PolicyType.SINGLE_HD, PolicyType.MULTI_HD)) {
                 for(ScriptType scriptType : scriptTypes(coin, policyType)) {
                     tests.add(DynamicTest.dynamicTest(coin.getName() + " " + policyType.getName() + " " + scriptType.getName(), () -> {
-                        Coin scope = Coin.beginScope(coin);
+                        Coin scope = begin(coin);
                         try {
                             Assertions.assertTrue(isVerifyingSignatures(), "checked on a public Electrum or Esplora server");
 
@@ -153,7 +156,7 @@ public class UnconfirmedSpendAllCoinsTest {
         }
 
         for(Coin coin : List.of(Coin.LITECOIN, Coin.PEPECOIN, Coin.DINGOCOIN, Coin.DOGECOIN)) {
-            scope = Coin.beginScope(coin);
+            scope = begin(coin);
             try {
                 ElectrumServer.clearPreviousServerState();
                 Wallet wallet = wallet(coin, PolicyType.SINGLE_HD, ScriptType.P2PKH);
@@ -182,7 +185,7 @@ public class UnconfirmedSpendAllCoinsTest {
     @Test
     public void forgedSpendReportedAsMinedIsLeftOut() throws Exception {
         for(Coin coin : Coin.values()) {
-            Coin scope = Coin.beginScope(coin);
+            Coin scope = begin(coin);
             List<Set<Sha256Hash>> warnings = new ArrayList<>();
             Object listener = new Object() {
                 @Subscribe
@@ -200,7 +203,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 Transaction forged = alterOutputs(signedSpend(wallet));
                 ServingServer server = new ServingServer();
                 server.serve(forged);
-                ElectrumServer.electrumServerRpc = server;
+                TestConnection.get().electrumServerRpc = server;
 
                 Map<WalletNode, Set<BlockTransactionHash>> mined = minedHistory(wallet, funding, forged);
                 new ElectrumServer().getReferencedTransactions(wallet, mined);
@@ -211,7 +214,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 Assertions.assertEquals(List.of(Set.of(forged.getTxId())), warnings, coin.getName() + " warned");
             } finally {
                 EventManager.get().unregister(listener);
-                ElectrumServer.electrumServerRpc = new NoServer();
+                TestConnection.get().electrumServerRpc = new NoServer();
                 Coin.endScope(scope);
             }
         }
@@ -224,7 +227,7 @@ public class UnconfirmedSpendAllCoinsTest {
             for(PolicyType policyType : List.of(PolicyType.SINGLE_HD, PolicyType.MULTI_HD)) {
                 for(ScriptType scriptType : scriptTypes(coin, policyType)) {
                     tests.add(DynamicTest.dynamicTest(coin.getName() + " " + policyType.getName() + " " + scriptType.getName(), () -> {
-                        Coin scope = Coin.beginScope(coin);
+                        Coin scope = begin(coin);
                         try {
                             ElectrumServer.clearPreviousServerState();
                             Wallet wallet = wallet(coin, policyType, scriptType);
@@ -232,14 +235,14 @@ public class UnconfirmedSpendAllCoinsTest {
                             Transaction spend = signedSpend(wallet);
                             ServingServer server = new ServingServer();
                             server.serve(spend);
-                            ElectrumServer.electrumServerRpc = server;
+                            TestConnection.get().electrumServerRpc = server;
 
                             Map<WalletNode, Set<BlockTransactionHash>> mined = minedHistory(wallet, funding, spend);
                             new ElectrumServer().getReferencedTransactions(wallet, mined);
                             Assertions.assertTrue(holds(mined, spend), "honest spend kept");
                             Assertions.assertEquals(FUNDING_HEIGHT + 1, wallet.getTransactions().get(spend.getTxId()).getHeight(), "at its height");
                         } finally {
-                            ElectrumServer.electrumServerRpc = new NoServer();
+                            TestConnection.get().electrumServerRpc = new NoServer();
                             Coin.endScope(scope);
                         }
                     }));
@@ -257,7 +260,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void confirmedSpendAlreadyHeldIsNotJudgedAgain() throws Exception {
-        Coin scope = Coin.beginScope(Coin.DOGECOIN);
+        Coin scope = begin(Coin.DOGECOIN);
         try {
             Wallet wallet = wallet(Coin.DOGECOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
             Transaction funding = fund(wallet);
@@ -277,7 +280,7 @@ public class UnconfirmedSpendAllCoinsTest {
     @Test
     public void keepsAnIncomingPaymentOnEveryCoin() throws Exception {
         for(Coin coin : Coin.values()) {
-            Coin scope = Coin.beginScope(coin);
+            Coin scope = begin(coin);
             try {
                 ElectrumServer.clearPreviousServerState();
                 Wallet wallet = wallet(coin, PolicyType.SINGLE_HD, ScriptType.P2PKH);
@@ -297,7 +300,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void leavesOutASpendThatCannotBeRead() throws Exception {
-        Coin scope = Coin.beginScope(Coin.DOGECOIN);
+        Coin scope = begin(Coin.DOGECOIN);
         try {
             Wallet wallet = wallet(Coin.DOGECOIN, PolicyType.MULTI_HD, ScriptType.P2SH);
             Transaction funding = fund(wallet);
@@ -321,7 +324,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void bellscoinTaprootSpendWithAnInputTheEsploraServerWillNotReturn() throws Exception {
-        Coin scope = Coin.beginScope(Coin.BELLSCOIN);
+        Coin scope = begin(Coin.BELLSCOIN);
         Set<String> asked = ConcurrentHashMap.newKeySet();
         AtomicInteger status = new AtomicInteger(404);
         HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -340,7 +343,7 @@ public class UnconfirmedSpendAllCoinsTest {
                     return blockHeights.stream().collect(Collectors.toMap(height -> height, height -> "01000000" + "00".repeat(76)));
                 }
             };
-            ElectrumServer.electrumServerRpc = esplora;
+            TestConnection.get().electrumServerRpc = esplora;
 
             for(int height : List.of(0, FUNDING_HEIGHT + 1)) {
                 ElectrumServer.clearPreviousServerState();
@@ -377,7 +380,7 @@ public class UnconfirmedSpendAllCoinsTest {
             Assertions.assertThrows(ServerException.class, () -> new ElectrumServer().getReferencedTransactions(wallet, history));
         } finally {
             http.stop(0);
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }
@@ -392,7 +395,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void minedTaprootSpendWithAForeignInputTheServerWillNotServeIsKept() throws Exception {
-        Coin scope = Coin.beginScope(Coin.LITECOIN);
+        Coin scope = begin(Coin.LITECOIN);
         List<Set<Sha256Hash>> warnings = new ArrayList<>();
         List<Set<Sha256Hash>> uncheckedWarnings = new ArrayList<>();
         Object listener = new Object() {
@@ -434,7 +437,7 @@ public class UnconfirmedSpendAllCoinsTest {
                         if(served) {
                             server.serve(foreignFunding);
                         }
-                        ElectrumServer.electrumServerRpc = server;
+                        TestConnection.get().electrumServerRpc = server;
 
                         Map<WalletNode, Set<BlockTransactionHash>> history = minedHistory(wallet, funding, spend, height);
                         new ElectrumServer().getReferencedTransactions(wallet, history);
@@ -462,7 +465,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 forged = new Transaction(forged.bitcoinSerialize());
                 ServingServer server = new ServingServer();
                 server.serve(forged);
-                ElectrumServer.electrumServerRpc = server;
+                TestConnection.get().electrumServerRpc = server;
 
                 Map<WalletNode, Set<BlockTransactionHash>> history = minedHistory(wallet, funding, forged, height);
                 new ElectrumServer().getReferencedTransactions(wallet, history);
@@ -470,7 +473,7 @@ public class UnconfirmedSpendAllCoinsTest {
             }
         } finally {
             EventManager.get().unregister(listener);
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }
@@ -506,7 +509,7 @@ public class UnconfirmedSpendAllCoinsTest {
     @Test
     public void luckycoinSpendsReportedAsMinedAreJudgedByTheirHeight() throws Exception {
         Network.set(Network.TESTNET);
-        Coin scope = Coin.beginScope(Coin.LUCKYCOIN);
+        Coin scope = begin(Coin.LUCKYCOIN);
         try {
             for(boolean chainId : List.of(false, true)) {
                 for(int height : List.of(Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 1, Coin.LUCKYCOIN_CHAIN_ID_HEIGHT)) {
@@ -516,7 +519,7 @@ public class UnconfirmedSpendAllCoinsTest {
                     Transaction spend = signedSpend(wallet, chainId ? Coin.LUCKYCOIN_CHAIN_ID_HEIGHT : 1000);
                     ServingServer server = new ServingServer();
                     server.serve(spend);
-                    ElectrumServer.electrumServerRpc = server;
+                    TestConnection.get().electrumServerRpc = server;
 
                     Map<WalletNode, Set<BlockTransactionHash>> mined = minedHistory(wallet, funding, spend, height);
                     new ElectrumServer().getReferencedTransactions(wallet, mined);
@@ -525,7 +528,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 }
             }
         } finally {
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }
@@ -537,7 +540,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void minedSpendSignaturesAreReadAsConsensusReadsThem() throws Exception {
-        Coin scope = Coin.beginScope(Coin.DOGECOIN);
+        Coin scope = begin(Coin.DOGECOIN);
         try {
             for(boolean readable : List.of(true, false)) {
                 for(int height : List.of(FUNDING_HEIGHT + 1, 0)) {
@@ -556,7 +559,7 @@ public class UnconfirmedSpendAllCoinsTest {
                     reencoded = new Transaction(reencoded.bitcoinSerialize());
                     ServingServer server = new ServingServer();
                     server.serve(reencoded);
-                    ElectrumServer.electrumServerRpc = server;
+                    TestConnection.get().electrumServerRpc = server;
 
                     Map<WalletNode, Set<BlockTransactionHash>> history = minedHistory(wallet, funding, reencoded, height);
                     new ElectrumServer().getReferencedTransactions(wallet, history);
@@ -564,7 +567,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 }
             }
         } finally {
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }
@@ -576,7 +579,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void minedSpendWhoseCheckFailsIsLeftOutUnlessTheWalletRepeatsAKey() throws Exception {
-        Coin scope = Coin.beginScope(Coin.DOGECOIN);
+        Coin scope = begin(Coin.DOGECOIN);
         try {
             for(boolean walletFault : List.of(false, true)) {
                 for(int height : List.of(FUNDING_HEIGHT + 1, 0)) {
@@ -592,7 +595,7 @@ public class UnconfirmedSpendAllCoinsTest {
                     Transaction spend = signedSpend(wallet);
                     ServingServer server = new ServingServer();
                     server.serve(spend);
-                    ElectrumServer.electrumServerRpc = server;
+                    TestConnection.get().electrumServerRpc = server;
 
                     Map<WalletNode, Set<BlockTransactionHash>> history = minedHistory(wallet, funding, spend, height);
                     new ElectrumServer().getReferencedTransactions(wallet, history);
@@ -600,7 +603,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 }
             }
         } finally {
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }
@@ -611,7 +614,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void spendKeptAtAHeightIsJudgedAgainWhenReportedUnconfirmedInTheSamePass() throws Exception {
-        Coin scope = Coin.beginScope(Coin.LUCKYCOIN);
+        Coin scope = begin(Coin.LUCKYCOIN);
         try {
             Wallet wallet = wallet(Coin.LUCKYCOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
             Transaction funding = fund(wallet);
@@ -631,7 +634,7 @@ public class UnconfirmedSpendAllCoinsTest {
      */
     @Test
     public void lowestOfSeveralReportedHeightsDecides() throws Exception {
-        Coin scope = Coin.beginScope(Coin.LUCKYCOIN);
+        Coin scope = begin(Coin.LUCKYCOIN);
         try {
             for(boolean alsoUnconfirmed : List.of(false, true)) {
                 ElectrumServer.clearPreviousServerState();
@@ -641,7 +644,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 Transaction spend = oldRuleSpend(wallet);
                 ServingServer server = new ServingServer();
                 server.serve(spend);
-                ElectrumServer.electrumServerRpc = server;
+                TestConnection.get().electrumServerRpc = server;
 
                 WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
                 Set<BlockTransactionHash> references = new TreeSet<>(List.of(new BlockTransaction(funding.getTxId(), 276000, new Date(), 0L, null),
@@ -655,7 +658,7 @@ public class UnconfirmedSpendAllCoinsTest {
                 Assertions.assertEquals(!alsoUnconfirmed, holds(history, spend), alsoUnconfirmed ? "reported at 276400 and 0" : "reported at 276400 only");
             }
         } finally {
-            ElectrumServer.electrumServerRpc = new NoServer();
+            TestConnection.get().electrumServerRpc = new NoServer();
             Coin.endScope(scope);
         }
     }

@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.google.common.net.HostAndPort;
 import com.sparrowwallet.sparrow.SparrowWallet;
 import org.junit.jupiter.api.AfterAll;
@@ -17,6 +19,7 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@ExtendWith(TestCoinScope.class)
 public class ProxyFailureTest {
     @TempDir
     private static Path tempHome;
@@ -95,13 +98,13 @@ public class ProxyFailureTest {
 
     @Test
     public void callsWithoutAConnectionDoNotCreateATransport() {
-        CloseableTransport previous = ElectrumServer.transport;
-        ElectrumServer.transport = null;
+        CloseableTransport previous = TestConnection.get().transport;
+        TestConnection.get().transport = null;
         try {
             assertThrows(ServerException.class, () -> new ElectrumServer().getServerVersion());
-            assertNull(ElectrumServer.transport);
+            assertNull(TestConnection.get().transport);
         } finally {
-            ElectrumServer.transport = previous;
+            TestConnection.get().transport = previous;
         }
     }
 

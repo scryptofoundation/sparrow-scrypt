@@ -79,7 +79,8 @@ public class Payjoin {
         try {
             String base64Psbt = psbt.getPublicCopy().toBase64String();
 
-            double minFeeRate = AppServices.getMinimumRelayFeeRate();
+            //The relay floor of the chain the payjoin is on. Without a wallet it is the coin this request runs for
+            double minFeeRate = wallet == null ? AppServices.getMinimumRelayFeeRate() : AppServices.getMinimumRelayFeeRate(wallet.getCoin());
             String appendQuery = "v=1&minfeerate=" + minFeeRate;
             int changeOutputIndex = getChangeOutputIndex();
             long maxAdditionalFeeContribution = 0;
@@ -420,9 +421,17 @@ public class Payjoin {
 
         @Override
         protected Task<PSBT> createTask() {
+            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it, since the request reads that coin's
+            //minimum relay fee rate
+            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
             return new Task<>() {
                 protected PSBT call() throws PayjoinReceiverException, PSBTProofException {
-                    return payjoin.requestPayjoinPSBT(allowOutputSubstitution);
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
+                    try {
+                        return payjoin.requestPayjoinPSBT(allowOutputSubstitution);
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+                    }
                 }
             };
         }

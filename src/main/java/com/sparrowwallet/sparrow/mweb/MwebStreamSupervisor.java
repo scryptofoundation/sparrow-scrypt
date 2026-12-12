@@ -201,7 +201,7 @@ public class MwebStreamSupervisor {
                     wallet.updateTransactions(Map.of(fundingTxId, fundingTxn));
 
                     EventManager.get().post(new WalletHistoryChangedEvent(wallet, storage, changedNodes.keySet().stream().toList(), List.of()));
-                    EventManager.get().post(new WalletNodeHistoryChangedEvent(ElectrumServer.getScriptHash(addressNode)));
+                    EventManager.get().post(new WalletNodeHistoryChangedEvent(ElectrumServer.getScriptHash(addressNode), coin));
                     EventManager.get().post(new WalletDataChangedEvent(wallet));
                 }
             }

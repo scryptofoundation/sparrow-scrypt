@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.control;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.UnitFormat;
@@ -18,8 +19,17 @@ import static com.sparrowwallet.sparrow.AppServices.*;
 public class FeeRangeSlider extends Slider {
     private static final double FEE_RATE_SCROLL_INCREMENT = 0.01;
 
+    //The coin whose fee scale this slider shows: that of the wallet it sets a fee for. Null for the focused coin, which is what a slider made
+    //without a coin showed, and is only right where the wallet it is for is the one in front
+    private Coin coin;
+
     public FeeRangeSlider() {
-        super(0, AppServices.getFeeRatesRange().size() - 1, 0);
+        this(null);
+    }
+
+    public FeeRangeSlider(Coin coin) {
+        super(0, feeRatesRange(coin).size() - 1, 0);
+        this.coin = coin;
         setMajorTickUnit(1);
         setMinorTickCount(0);
         setSnapToTicks(false);
@@ -31,7 +41,7 @@ public class FeeRangeSlider extends Slider {
         setLabelFormatter(new StringConverter<>() {
             @Override
             public String toString(Double object) {
-                Double feeRate = AppServices.feeRateAtTick(AppServices.getLongFeeRatesRange(), object);
+                Double feeRate = AppServices.feeRateAtTick(longFeeRatesRange(), object);
                 UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
                 if(isLongFeeRange() && feeRate >= 1000) {
                     return format.formatDecimalValue(feeRate / 1000, 0) + "k";
@@ -57,18 +67,42 @@ public class FeeRangeSlider extends Slider {
         setOnScroll(event -> {
             if(event.getDeltaY() != 0) {
                 double newFeeRate = getFeeRate() + (event.getDeltaY() > 0 ? FEE_RATE_SCROLL_INCREMENT : -FEE_RATE_SCROLL_INCREMENT);
-                if(newFeeRate < AppServices.getLongFeeRatesRange().getFirst()) {
-                    newFeeRate = AppServices.getLongFeeRatesRange().getFirst();
-                } else if(newFeeRate > AppServices.getLongFeeRatesRange().getLast()) {
-                    newFeeRate = AppServices.getLongFeeRatesRange().getLast();
+                if(newFeeRate < longFeeRatesRange().getFirst()) {
+                    newFeeRate = longFeeRatesRange().getFirst();
+                } else if(newFeeRate > longFeeRatesRange().getLast()) {
+                    newFeeRate = longFeeRatesRange().getLast();
                 }
                 setFeeRate(newFeeRate);
             }
         });
     }
 
+    /**
+     * Sets the coin of the wallet this slider sets a fee for, for a slider the interface made without one. Called before a rate is set: the
+     * range is sized again for the coin, from its short range.
+     */
+    public void setCoin(Coin coin) {
+        this.coin = coin;
+        setMax(feeRatesRange(coin).size() - 1);
+        refreshTickLabels();
+        updateTrackHighlight();
+    }
+
+    //The no argument accessors resolve the focused coin as they did before a slider could be given one
+    private static List<Double> feeRatesRange(Coin coin) {
+        return coin == null ? AppServices.getFeeRatesRange() : AppServices.getFeeRatesRange(coin);
+    }
+
+    private List<Double> longFeeRatesRange() {
+        return coin == null ? AppServices.getLongFeeRatesRange() : AppServices.getLongFeeRatesRange(coin);
+    }
+
+    private Double minimumRelayFeeRate() {
+        return coin == null ? AppServices.getMinimumRelayFeeRate() : AppServices.getMinimumRelayFeeRate(coin);
+    }
+
     public double getFeeRate() {
-        return getFeeRate(AppServices.getMinimumRelayFeeRate());
+        return getFeeRate(minimumRelayFeeRate());
     }
 
     public double getFeeRate(Double minRelayFeeRate) {
@@ -87,7 +121,7 @@ public class FeeRangeSlider extends Slider {
     }
 
     public void setFeeRate(double feeRate) {
-        setFeeRate(feeRate, AppServices.getMinimumRelayFeeRate());
+        setFeeRate(feeRate, minimumRelayFeeRate());
     }
 
     public void setFeeRate(double feeRate, Double minRelayFeeRate) {
@@ -130,16 +164,16 @@ public class FeeRangeSlider extends Slider {
 
     private void updateMaxFeeRange(double value) {
         if(value >= getMax() && !isLongFeeRange()) {
-            if(AppServices.getMinimumRelayFeeRate() < Transaction.DEFAULT_MIN_RELAY_FEE) {
+            if(minimumRelayFeeRate() < Transaction.DEFAULT_MIN_RELAY_FEE) {
                 setMin(1.0d);
             }
-            setMax(AppServices.getLongFeeRatesRange().size() - 1);
+            setMax(longFeeRatesRange().size() - 1);
             updateTrackHighlight();
         } else if(value == getMin() && isLongFeeRange()) {
-            if(AppServices.getMinimumRelayFeeRate() < Transaction.DEFAULT_MIN_RELAY_FEE) {
+            if(minimumRelayFeeRate() < Transaction.DEFAULT_MIN_RELAY_FEE) {
                 setMin(0.0d);
             }
-            setMax(AppServices.getFeeRatesRange().size() - 1);
+            setMax(feeRatesRange(coin).size() - 1);
             updateTrackHighlight();
         }
     }
@@ -151,7 +185,7 @@ public class FeeRangeSlider extends Slider {
     }
 
     public boolean isLongFeeRange() {
-        return getMax() > AppServices.getFeeRatesRange().size() - 1;
+        return getMax() > feeRatesRange(coin).size() - 1;
     }
 
     public void updateTrackHighlight() {
@@ -183,9 +217,9 @@ public class FeeRangeSlider extends Slider {
     }
 
     private Map<Integer, Double> getTargetBlocksFeeRates() {
-        Map<Integer, Double> retrievedFeeRates = AppServices.getTargetBlockFeeRates();
+        Map<Integer, Double> retrievedFeeRates = coin == null ? AppServices.getTargetBlockFeeRates() : AppServices.getTargetBlockFeeRates(coin);
         if(retrievedFeeRates == null) {
-            retrievedFeeRates = TARGET_BLOCKS_RANGE.stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> getFallbackFeeRate(),
+            retrievedFeeRates = TARGET_BLOCKS_RANGE.stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> coin == null ? getFallbackFeeRate() : getFallbackFeeRate(coin),
                     (u, v) -> { throw new IllegalStateException("Duplicate target blocks"); },
                     LinkedHashMap::new));
         }
@@ -206,9 +240,9 @@ public class FeeRangeSlider extends Slider {
     }
 
     private int getPercentageOfFeeRange(Double feeRate) {
-        double index = getValue(feeRate, AppServices.getMinimumRelayFeeRate());
+        double index = getValue(feeRate, minimumRelayFeeRate());
         if(isLongFeeRange()) {
-            index *= ((double)AppServices.getFeeRatesRange().size() / (AppServices.getLongFeeRatesRange().size())) * 0.99;
+            index *= ((double)feeRatesRange(coin).size() / (longFeeRatesRange().size())) * 0.99;
         }
         return (int)Math.round(index * 10.0);
     }

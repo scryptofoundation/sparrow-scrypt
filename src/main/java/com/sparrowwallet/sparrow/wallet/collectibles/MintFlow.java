@@ -247,8 +247,9 @@ public final class MintFlow {
 
     /** Confirmations of a wallet transaction as the wallet knows it, 0 when unknown or unconfirmed. */
     public static int confirmations(Collection<Wallet> wallets, Sha256Hash txid) {
-        Integer tip = AppServices.getCurrentBlockHeight();
         for(Wallet wallet : wallets) {
+            //Counted against the tip of the chain of the wallet holding the transaction
+            Integer tip = AppServices.getCurrentBlockHeight(wallet.getCoin());
             BlockTransaction transaction = wallet.getTransactions().get(txid);
             if(transaction != null && transaction.getHeight() > 0 && tip != null) {
                 return tip - transaction.getHeight() + 1;
@@ -309,7 +310,7 @@ public final class MintFlow {
             if(snapshot == null || !snapshot.enabled()) {
                 throw new IllegalStateException("This wallet's outputs have not been checked for inscriptions yet, so no output can safely pay for the mint.");
             }
-            double minRelayFeeRate = minRelayFeeRate(funding.getCoin(), ElectrumServer.getConnectedCoin(), AppServices.getMinimumRelayFeeRate());
+            double minRelayFeeRate = minRelayFeeRate(funding.getCoin(), (ElectrumServer.isConnectedTo(funding.getCoin()) ? funding.getCoin() : null), AppServices.getMinimumRelayFeeRate(funding.getCoin()));
             commit = buildCommit(funding, plan, CollectibleSend.feeCandidates(funding, snapshot), request.feeRate(), minRelayFeeRate);
         } catch(Exception e) {
             AppServices.showErrorDialog("Cannot mint", e.getMessage());
@@ -358,7 +359,7 @@ public final class MintFlow {
                         + ". It may not have been broadcast, or it was replaced. If it never confirms, Forget this pending mint.");
                 return;
             }
-            Integer tip = AppServices.getCurrentBlockHeight();
+            Integer tip = AppServices.getCurrentBlockHeight(coin);
             int confirmations = commit.getHeight() > 0 && tip != null ? tip - commit.getHeight() + 1 : 0;
             Optional<String> wait = revealWait(mint, confirmations);
             if(wait.isPresent()) {

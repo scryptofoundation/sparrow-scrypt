@@ -357,7 +357,7 @@ public final class DoginalsFlow {
             AppServices.showErrorDialog("Cannot mint", "The wallet " + holder.getFullDisplayName() + " is not open, so the pending mint cannot be saved.");
             return;
         }
-        double minRelayFeeRate = CollectibleSend.minRelayFeeRate(coin, ElectrumServer.getConnectedCoin(), AppServices.getMinimumRelayFeeRate());
+        double minRelayFeeRate = CollectibleSend.minRelayFeeRate(coin, (ElectrumServer.isConnectedTo(coin) ? coin : null), AppServices.getMinimumRelayFeeRate(coin));
         WalletNode keyNode;
         DoginalsMint.Chain chain;
         WalletTransaction funding;

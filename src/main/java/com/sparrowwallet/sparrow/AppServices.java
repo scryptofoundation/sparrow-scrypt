@@ -61,6 +61,7 @@ import javafx.stage.FileChooser;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.Window;
+import javafx.util.Callback;
 import javafx.util.Duration;
 import org.controlsfx.glyphfont.Glyph;
 import org.slf4j.Logger;
@@ -73,16 +74,13 @@ import java.awt.event.KeyEvent;
 import java.io.File;
 import java.io.IOException;
 import java.net.*;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
-import java.time.ZonedDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -133,19 +131,47 @@ public class AppServices {
 
     private final Map<Window, List<WalletTabData>> walletWindows = new LinkedHashMap<>();
 
+    //The open wallet tabs of every window, as they stood at the last change. Replaced whole on the application thread, so it can be read
+    //from any thread: the connections of the coins with an open wallet are matched to it
+    private volatile List<WalletTabData> openWalletTabs = List.of();
+
     private TrayManager trayManager;
 
     private final PublishSubject<NewBlockEvent> newBlockSubject = PublishSubject.create();
 
     private static Image windowIcon;
 
+    //The one switch the user sees, for every coin: set by the server toggle, and set once a connection succeeds. A connection that fails turns
+    //it off only where nothing else is connected and the coin does not keep a connection of its own (ConnectionPolicy.turnsOnlineOff), which
+    //with a connection per coin is never: the coin that failed goes on retrying and the switch stays as the user set it. What
+    //the user asked for is isOnlineWanted(), and what each coin's connection is doing is in connectionStates below, which is what code acting
+    //for a wallet or a connection event asks (isConnected(coin)). This and the no argument isConnected() are for the interface as a whole
     private static final BooleanProperty onlineProperty = new SimpleBooleanProperty(false);
+
+    private static final CoinConnectionStates connectionStates = new CoinConnectionStates();
 
     private ExchangeSource.RatesService ratesService;
 
-    private ElectrumServer.ConnectionService connectionService;
+    //The connection service of each coin that is to be connected, by coin: one for every coin that keeps its own connection and has an open
+    //wallet, and one for the coin in front. A service connects for its own coin only and closes only that coin's connection. Changed on the
+    //application thread alone, by syncConnections() and what it calls
+    private final Map<com.sparrowwallet.drongo.Coin, ElectrumServer.ConnectionService> connectionServices = new ConcurrentHashMap<>();
 
-    private ElectrumServer.FeeRatesService feeRatesService;
+    //The header sync of each connection, which lives as long as its connection service
+    private final Map<com.sparrowwallet.drongo.Coin, ElectrumServer.HeaderSyncService> headerSyncServices = new ConcurrentHashMap<>();
+
+    //The latest once-off fetch of fee rates for each coin, so that one coin's fetch in flight does not hold back another's
+    private final Map<com.sparrowwallet.drongo.Coin, ElectrumServer.FeeRatesService> feeRatesServices = new ConcurrentHashMap<>();
+
+    //The failures in a row of each coin whose one public server is being tried again, by which the wait before its next attempt grows
+    private final SingleServerRetries singleServerRetries = new SingleServerRetries();
+
+    //The coins whose connection is made over the app's own Tor and has not been started because Tor is not running yet
+    private final Set<com.sparrowwallet.drongo.Coin> awaitingTor = EnumSet.noneOf(com.sparrowwallet.drongo.Coin.class);
+
+    //Whether start() has made the services. Until then there is nothing to connect: tabs opening at startup change the coin in front and
+    //the open wallets, and start() connects for what is open and in front by then
+    private boolean started;
 
     private Hwi.ScheduledEnumerateService deviceEnumerateService;
 
@@ -155,7 +181,9 @@ public class AppServices {
 
     private ScheduledService<Void> preventSleepService;
 
-    private static volatile ChainTip announcedTip;
+    //The announced tip, the minimum relay fee rates and the mempool histogram of each coin's chain. A height or a fee rate of one chain is
+    //never used for a wallet of another: Dogecoin's tip is in the millions where Luckycoin's signature rule turns on a height of 276500
+    private static final CoinChainState chainState = new CoinChainState();
 
     private static volatile boolean systemDarkTheme;
 
@@ -168,11 +196,9 @@ public class AppServices {
     private static final Map<com.sparrowwallet.drongo.Coin, Map<Integer, Double>> targetBlockFeeRates = new ConcurrentHashMap<>();
 
 
-    private static final TreeMap<Date, Set<MempoolRateSize>> mempoolHistogram = new TreeMap<>();
-
-    private static Double minimumRelayFeeRate;
-
-    private static Double serverMinimumRelayFeeRate;
+    //The minimum relay fee rate the configuration held at startup, which is not a coin's: it stands in for every coin whose server has
+    //not set one, as it did when there was one rate
+    private static Double configuredMinimumRelayFeeRate;
 
     //Rates are cached per coin - one app holds wallets of several coins, and applying one coin's rate to
     //another's balance shows a wildly wrong fiat value (e.g. a Dogecoin balance at the Litecoin price)
@@ -190,20 +216,11 @@ public class AppServices {
         @Override
         public void changed(ObservableValue<? extends Boolean> observable, Boolean oldValue, Boolean online) {
             if(online) {
-                if(Config.get().requiresInternalTor() && !isTorRunning()) {
-                    if(torService.getState() == Worker.State.SCHEDULED) {
-                        torService.cancel();
-                        torService.reset();
-                    }
-
-                    if(torService.getState() != Worker.State.RUNNING) {
-                        torService.start();
-                    }
-                } else {
-                    restartServices();
-                }
+                //Starts Tor first where it is needed: each coin's connection waits for it on its own
+                restartServices();
             } else {
-                connectionService.cancel();
+                connectionStates.offline();
+                cancelConnections();
                 ratesService.cancel();
                 versionCheckService.cancel();
 
@@ -238,34 +255,63 @@ public class AppServices {
 
     public void start() {
         Config config = Config.get();
-        connectionService = createConnectionService();
-        registerHeaderSyncService();
-        feeRatesService = createFeeRatesService();
         ratesService = createRatesService(config.getExchangeSource(), config.getFiatCurrency());
         versionCheckService = createVersionCheckService();
         torService = createTorService();
         preventSleepService = createPreventSleepService();
 
         onlineProperty.addListener(onlineServicesListener);
-        minimumRelayFeeRate = getConfiguredMinimumRelayFeeRate(config);
+        configuredMinimumRelayFeeRate = getConfiguredMinimumRelayFeeRate(config);
+        //A web server that limits requests is left alone for as long as it asks, and a wallet loading from it stands still for that long.
+        //Said only of the server of the coin in front: a coin in the background reads its wallets all the same, and nobody is waiting on it
+        com.sparrowwallet.sparrow.net.esplora.HostRequestLimiter.setPauseListener((host, millis) -> Platform.runLater(() -> {
+            Server focusedServer = Config.get().getServer();
+            if(focusedServer != null && isServerHost(focusedServer.getUrl(), host)) {
+                EventManager.get().post(new StatusEvent(limitedServerStatus(host, millis), limitedServerStatusSecs(millis)));
+            }
+        }));
+        started = true;
 
         if(config.getMode() == Mode.ONLINE) {
-            if(config.requiresInternalTor()) {
-                torService.start();
-            } else {
-                restartServices();
-            }
+            //Makes and starts the connection of each coin that is to be connected, and starts Tor first where it is needed
+            restartServices();
         } else {
-            EventManager.get().post(new DisconnectionEvent());
+            //Offline from the start: no connection was made, so there is no coin to name
+            EventManager.get().post(new DisconnectionEvent(null));
         }
 
         addURIHandlers();
     }
 
+    /** What the status bar says while a web server that limits requests is left alone, so that a load waiting on it does not look hung. */
+    static String limitedServerStatus(String host, long millis) {
+        long secs = Math.max(1, Math.round(millis / 1000d));
+        return host + " is limiting requests, waiting " + secs + (secs == 1 ? " second" : " seconds") + " before asking again";
+    }
+
+    /** Whether the server at the given URL is the given host, as the request limiter names hosts: the host, and the port where one is given. */
+    static boolean isServerHost(String serverUrl, String host) {
+        return serverUrl != null && host != null && host.equals(com.sparrowwallet.sparrow.net.esplora.HostRequestLimiter.hostKey(serverUrl));
+    }
+
+    //Shown for as long as the wait lasts, and no shorter than any other status
+    static int limitedServerStatusSecs(long millis) {
+        return (int)Math.max(StatusEvent.DEFAULT_SHOW_DURATION_SECS, Math.min(Math.round(millis / 1000d), 120));
+    }
+
     private void restartServices() {
         Config config = Config.get();
-        if(config.hasServer()) {
-            restartService(connectionService);
+        //Asked for outright (on going online, at startup, once Tor is running), so a connection that had stopped after a failure is tried again
+        boolean torNeeded = syncConnections(true, null);
+
+        //The other services go through the proxy of the coin in front, and wait for Tor where that coin needs it, as they did. They are
+        //started from here again once Tor is running
+        if((torNeeded || isWaitingForTor()) && !isTorRunning()) {
+            startTorService();
+        }
+
+        if(isWaitingForTor()) {
+            return;
         }
 
         if(config.isFetchRates()) {
@@ -281,8 +327,156 @@ public class AppServices {
         }
     }
 
+    /**
+     * The coins that are to be connected while the app is online: those that keep their own connection and have an open wallet, and the coin
+     * in front.
+     */
+    private Set<com.sparrowwallet.drongo.Coin> wantedCoins() {
+        List<com.sparrowwallet.drongo.Coin> openWalletCoins = new ArrayList<>();
+        for(WalletTabData walletTabData : openWalletTabs) {
+            Wallet wallet = walletTabData.getWallet();
+            if(wallet != null && wallet.getCoin() != null) {
+                openWalletCoins.add(wallet.getCoin());
+            }
+        }
+
+        return ConnectionPolicy.wantedCoins(openWalletCoins, com.sparrowwallet.drongo.Coin.getGlobal(), Config.get().isConnectionPerCoin());
+    }
+
+    /** Whether the given coin keeps a connection of its own while it has an open wallet, whatever coin is in front. */
+    public static boolean keepsOwnConnection(com.sparrowwallet.drongo.Coin coin) {
+        return ConnectionPolicy.keepsOwnConnection(coin, Config.get().isConnectionPerCoin());
+    }
+
+    //Whether the given coin's connection is made over the app's own Tor, which then has to be running before it is started
+    private static boolean needsInternalTor(com.sparrowwallet.drongo.Coin coin) {
+        return forCoin(coin, () -> ConnectionPolicy.needsInternalTor(Config.get().isUseProxy(), Config.get().requiresTor(),
+                CoinConnections.isFallenBackToTor(coin, Config.get().getProxyServer())));
+    }
+
+    /**
+     * Matches the connections to the open wallets and the coin in front, where the app means to be connected: the service of a coin that is
+     * no longer to be connected is retired, and one is made and started for each coin that is and has none running. A service that is
+     * running, or waiting to retry, is left exactly as it is, so that a change of tab or of the open wallets restarts nothing. Returns
+     * whether a coin was left unstarted because Tor is not running yet, for the caller to start Tor.
+     *
+     * @param retryFailed whether a service that stopped after a failure it does not retry is started again
+     * @param retryCoin a coin whose stopped service is started again in any case, or null
+     */
+    private boolean syncConnections(boolean retryFailed, com.sparrowwallet.drongo.Coin retryCoin) {
+        if(!started || !ConnectionPolicy.connectionsWanted(onlineProperty.get(), Config.get().getMode())) {
+            return false;
+        }
+
+        Set<com.sparrowwallet.drongo.Coin> wanted = wantedCoins();
+        for(com.sparrowwallet.drongo.Coin coin : List.copyOf(connectionServices.keySet())) {
+            if(!wanted.contains(coin)) {
+                retireConnection(coin);
+            }
+        }
+
+        boolean torNeeded = false;
+        for(com.sparrowwallet.drongo.Coin coin : wanted) {
+            ElectrumServer.ConnectionService service = connectionServices.get(coin);
+            if(!forCoin(coin, () -> Config.get().hasServer())) {
+                //No server is configured for the coin, so nothing is tried for it
+                if(service != null && service.isRunning()) {
+                    service.cancel();
+                }
+                continue;
+            }
+
+            if(service == null) {
+                service = createConnectionService(coin);
+                connectionServices.put(coin, service);
+            }
+
+            if(!ConnectionPolicy.startsOnSync(service.getState(), retryFailed || coin == retryCoin)) {
+                continue;
+            }
+
+            if(needsInternalTor(coin) && !isTorRunning()) {
+                //Started once Tor is running. The coins that do not need Tor are not kept waiting for it
+                awaitingTor.add(coin);
+                torNeeded = true;
+                continue;
+            }
+
+            restartService(service);
+        }
+
+        return torNeeded;
+    }
+
+    //For a change of tab or of the open wallets, by which nobody asked for a reconnection: Tor is started where a coin now needs it, without
+    //resetting the retries of one that is already starting or waiting to
+    private void matchConnections(com.sparrowwallet.drongo.Coin retryCoin) {
+        if(syncConnections(false, retryCoin) && torService != null && !isTorRunning()
+                && torService.getState() != Worker.State.SCHEDULED && torService.getState() != Worker.State.RUNNING) {
+            startTorService();
+        }
+    }
+
+    //The coin is no longer to be connected: its last wallet has closed, or with the setting off it has left the front.
+    //Its connection is closed and forgotten, and the connections of the other coins are not touched
+    private void retireConnection(com.sparrowwallet.drongo.Coin coin) {
+        ElectrumServer.ConnectionService service = connectionServices.remove(coin);
+        if(service != null) {
+            service.retire();
+            EventManager.get().unregister(service);
+        }
+
+        ElectrumServer.HeaderSyncService headerSyncService = headerSyncServices.remove(coin);
+        if(headerSyncService != null) {
+            headerSyncService.cancel();
+            EventManager.get().unregister(headerSyncService);
+        }
+
+        feeRatesServices.remove(coin);
+        awaitingTor.remove(coin);
+        singleServerRetries.retired(coin);
+        //Nothing is connected or being tried for the coin any longer, so a failure to reach its server is no longer being retried
+        connectionStates.abandoned(coin);
+    }
+
+    //Closes every coin's connection, for going offline. The services are kept, with what was learned from their servers, for going online again
+    private void cancelConnections() {
+        awaitingTor.clear();
+        for(ElectrumServer.ConnectionService service : connectionServices.values()) {
+            service.cancel();
+        }
+    }
+
+    //Restarts a connection service from a deferred call, unless its coin has been retired or given another service since
+    private void restartConnection(ElectrumServer.ConnectionService service) {
+        if(service.getCoin() != null && connectionServices.get(service.getCoin()) == service) {
+            restartService(service);
+        }
+    }
+
+    private boolean isAnotherCoinConnected(com.sparrowwallet.drongo.Coin coin) {
+        for(com.sparrowwallet.drongo.Coin other : connectionServices.keySet()) {
+            if(other != coin && connectionStates.isConnected(other)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void startTorService() {
+        if(torService.getState() == Worker.State.SCHEDULED) {
+            torService.cancel();
+            torService.reset();
+        }
+
+        if(torService.getState() != Worker.State.RUNNING) {
+            torService.start();
+        }
+    }
+
     private void restartService(ScheduledService<?> service) {
-        //Before start() has made the services there is nothing to restart: tabs opening at startup change the active coin, and start() connects under the one then focused
+        //Before start() has made the services there is nothing to restart
         if(service == null) {
             return;
         }
@@ -301,9 +495,7 @@ public class AppServices {
     }
 
     public void stop() {
-        if(connectionService != null) {
-            connectionService.cancel();
-        }
+        cancelConnections();
 
         if(ratesService != null) {
             ratesService.cancel();
@@ -323,18 +515,27 @@ public class AppServices {
         }
     }
 
-    private ElectrumServer.ConnectionService createConnectionService() {
-        ElectrumServer.ConnectionService connectionService = new ElectrumServer.ConnectionService();
+    //The connection service of one coin, with the header sync that follows its tip. It connects for that coin whatever coin is in front,
+    //retries on its own schedule, and what it does on failing is done for its coin alone
+    private ElectrumServer.ConnectionService createConnectionService(com.sparrowwallet.drongo.Coin coin) {
+        ElectrumServer.ConnectionService connectionService = new ElectrumServer.ConnectionService(coin);
         //Delay startup on first connection to Bitcoin Core to allow any unencrypted wallets to open first
-        connectionService.setDelay(Config.get().getServerType() == ServerType.BITCOIN_CORE ? Duration.seconds(CONNECTION_DELAY_SECS) : Duration.ZERO);
+        connectionService.setDelay(getServerType(coin) == ServerType.BITCOIN_CORE ? Duration.seconds(CONNECTION_DELAY_SECS) : Duration.ZERO);
         connectionService.setPeriod(Duration.seconds(SERVER_PING_PERIOD_SECS));
         connectionService.setRestartOnFailure(true);
+        //The service adds to the period after each failure, by its own rule. That is kept, except while the coin's one public server is
+        //being tried again: the wait is then the period set for that failure, no more and no less
+        Callback<ScheduledService<?>, Duration> serviceBackoff = connectionService.getBackoffStrategy();
+        connectionService.setBackoffStrategy(service -> singleServerRetries.isRetrying(coin) || serviceBackoff == null ? service.getPeriod() : serviceBackoff.call(service));
         EventManager.get().register(connectionService);
+        registerHeaderSyncService(coin);
 
         connectionService.setOnRunning(workerStateEvent -> {
             connectionService.setDelay(Duration.ZERO);
-            if(!ElectrumServer.isConnected()) {
-                EventManager.get().post(new ConnectionStartEvent(Config.get().getServerDisplayName()));
+            //Asked of the coin this attempt is for, and its server named: the focus may have moved since the attempt was started
+            com.sparrowwallet.drongo.Coin startCoin = connectionService.getCoin();
+            if(!ElectrumServer.isConnectedTo(startCoin)) {
+                EventManager.get().post(new ConnectionStartEvent(getServerDisplayName(startCoin), startCoin));
             }
         });
         connectionService.setOnSucceeded(successEvent -> {
@@ -346,11 +547,23 @@ public class AppServices {
             onlineProperty.addListener(onlineServicesListener);
 
             FeeRatesUpdatedEvent event = connectionService.getValue();
+            if(event instanceof ConnectionEvent connectionEvent) {
+                //Before the event is posted: a wallet form refreshes on it where its coin is connected, and may be told before this class is
+                connectionStates.connected(getEventCoin(connectionEvent.getCoin()));
+                singleServerRetries.connected(coin);
+            } else {
+                //A ping, a period after the connection was made or last answered: the server is there, and its next failure is the first
+                singleServerRetries.reset(coin);
+            }
             if(event != null) {
                 EventManager.get().post(event);
             }
         });
         connectionService.setOnFailed(failEvent -> {
+            //Everything below is done for the coin whose connection failed, not for the coin in front: its settings are read under its scope,
+            //one read at a time, and it is its server that is changed
+            com.sparrowwallet.drongo.Coin failedCoin = connectionService.getCoin();
+
             //Close connection here to create a new transport next time we try
             connectionService.closeConnection();
 
@@ -361,8 +574,8 @@ public class AppServices {
             if(failEvent.getSource().getException() instanceof TlsServerException tlsServerException && failEvent.getSource().getException().getCause() != null) {
                 connectionService.setRestartOnFailure(false);
                 if(tlsServerException.isCertificatePathFailure()) {
-                    File crtFile = Config.get().getElectrumServerCert();
-                    if(crtFile != null && Config.get().getServerType() == ServerType.ELECTRUM_SERVER) {
+                    File crtFile = forCoin(failedCoin, () -> Config.get().getElectrumServerCert());
+                    if(crtFile != null && getServerType(failedCoin) == ServerType.ELECTRUM_SERVER) {
                         AppServices.showErrorDialog("SSL Handshake Failed", "The configured server certificate at " + crtFile.getAbsolutePath() + " did not match the certificate provided by the server at " + tlsServerException.getServer().getHost() + "." +
                                 "\n\nThis may be simply due to a certificate renewal, or it may indicate a man-in-the-middle attack." +
                                 "\n\nChange the configured server certificate if you would like to proceed.");
@@ -380,7 +593,7 @@ public class AppServices {
                                     "\n\nDo you still want to proceed?", ButtonType.NO, ButtonType.YES);
                             if(optButton.isPresent() && optButton.get() == ButtonType.YES) {
                                 if(crtFile.delete()) {
-                                    Platform.runLater(() -> restartService(connectionService));
+                                    Platform.runLater(() -> restartConnection(connectionService));
                                     return;
                                 } else {
                                     AppServices.showErrorDialog("Could not delete certificate", "The certificate file at " + crtFile.getAbsolutePath() + " could not be deleted.\n\nPlease delete this file manually.");
@@ -394,44 +607,73 @@ public class AppServices {
                             "\n\nDo you still want to proceed?", ButtonType.NO, ButtonType.YES);
                     if(optButton.isPresent() && optButton.get() == ButtonType.YES) {
                         Storage.saveCertificate(tlsServerException.getServer().getHost(), expiredException.getCertificate());
-                        Platform.runLater(() -> restartService(connectionService));
+                        Platform.runLater(() -> restartConnection(connectionService));
                         return;
                     }
                 }
             }
 
-            if(failEvent.getSource().getException() instanceof ProxyServerException && Config.get().isUseProxy() && Config.get().isAutoSwitchProxy() && Config.get().requiresTor()) {
-                Config.get().setUseProxy(false);
-                //These are started again once Tor is running
-                ratesService.cancel();
-                versionCheckService.cancel();
-                Platform.runLater(() -> restartService(torService));
+            //Not where this coin has left the proxy already: what failed then was not the proxy, and falling back again would retry without end
+            String proxyServer = Config.get().getProxyServer();
+            boolean proxyInUse = Config.get().isUseProxy() && proxyServer != null && !CoinConnections.isFallenBackToTor(failedCoin, proxyServer);
+            if(fallsBackToTor(failEvent.getSource().getException() instanceof ProxyServerException, proxyInUse, Config.get().isAutoSwitchProxy(),
+                    forCoin(failedCoin, () -> Config.get().requiresTor()))) {
+                //Only this coin's connection leaves the proxy, and only for this session. The proxy setting is shared by every coin and by
+                //the other services, so it is left as the user set it
+                CoinConnections.fallBackToTor(failedCoin, proxyServer);
+                if(isTorRunning()) {
+                    Platform.runLater(() -> restartConnection(connectionService));
+                } else {
+                    //This coin's connection is started again once Tor is running, and no other coin's is restarted for it
+                    awaitingTor.add(failedCoin);
+                    Platform.runLater(() -> restartService(torService));
+                }
                 return;
             }
 
-            onlineProperty.removeListener(onlineServicesListener);
-            onlineProperty.setValue(false);
-            onlineProperty.addListener(onlineServicesListener);
+            //The failure is this coin's. The switch for the whole app is turned off by it only as it was while the app had one connection:
+            //where the coin has no connection of its own to go on retrying, and no other coin is connected
+            if(ConnectionPolicy.turnsOnlineOff(keepsOwnConnection(failedCoin), isAnotherCoinConnected(failedCoin))) {
+                onlineProperty.removeListener(onlineServicesListener);
+                onlineProperty.setValue(false);
+                onlineProperty.addListener(onlineServicesListener);
+            }
 
             log.debug("Connection failed", failEvent.getSource().getException());
-            if(Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER) {
-                boolean changed = changePublicServer();
-                connectionService.setPeriod(changed ? Duration.seconds(PUBLIC_SERVER_RETRY_PERIOD_SECS) : Duration.seconds(PRIVATE_SERVER_RETRY_PERIOD_SECS));
-                EventManager.get().post(new ConnectionFailedEvent(failEvent.getSource().getException()));
+            if(getServerType(failedCoin) == ServerType.PUBLIC_ELECTRUM_SERVER) {
+                boolean changed = changePublicServer(failedCoin);
+                if(changed) {
+                    //Another public server, tried at once
+                    singleServerRetries.reset(failedCoin);
+                    connectionService.setPeriod(Duration.seconds(PUBLIC_SERVER_RETRY_PERIOD_SECS));
+                } else {
+                    //The coin's one public server, tried again after a wait that grows with each failure in a row
+                    connectionService.setPeriod(Duration.seconds(singleServerRetries.connectionFailed(failedCoin)));
+                }
+                EventManager.get().post(new ConnectionFailedEvent(failEvent.getSource().getException(), failedCoin));
                 if(!changed) {
                     Platform.runLater(() -> EventManager.get().post(new StatusEvent(CONNECTION_FAILED_PREFIX + "No public servers available that can serve the open wallets, retrying later...")));
                 }
             } else {
+                singleServerRetries.reset(failedCoin);
                 connectionService.setPeriod(Duration.seconds(PRIVATE_SERVER_RETRY_PERIOD_SECS));
-                EventManager.get().post(new ConnectionFailedEvent(failEvent.getSource().getException()));
+                EventManager.get().post(new ConnectionFailedEvent(failEvent.getSource().getException(), failedCoin));
             }
         });
 
         return connectionService;
     }
 
-    private ElectrumServer.FeeRatesService createFeeRatesService() {
-        ElectrumServer.FeeRatesService feeRatesService = new ElectrumServer.FeeRatesService();
+    /**
+     * Whether a failed connection is tried again over the app's own Tor in place of the proxy: where it was the proxy that failed, the user
+     * lets the app switch, and the server of the coin that failed is an onion address, which Tor can reach without the proxy.
+     */
+    static boolean fallsBackToTor(boolean proxyFailure, boolean useProxy, boolean autoSwitchProxy, boolean coinRequiresTor) {
+        return proxyFailure && useProxy && autoSwitchProxy && coinRequiresTor;
+    }
+
+    private ElectrumServer.FeeRatesService createFeeRatesService(com.sparrowwallet.drongo.Coin coin) {
+        ElectrumServer.FeeRatesService feeRatesService = new ElectrumServer.FeeRatesService(coin);
         feeRatesService.setOnSucceeded(workerStateEvent -> {
             EventManager.get().post(feeRatesService.getValue());
         });
@@ -441,10 +683,13 @@ public class AppServices {
 
     /**
      * The header sync service is driven entirely by the events it subscribes to - started by an announced tip, cancelled on disconnection - so nothing
-     * here holds it or restarts it. Registering it with the event bus is what keeps it reachable for the life of the session.
+     * here restarts it. It is registered with the event bus for as long as its coin has a connection service, and held so that it can be
+     * unregistered when that coin is no longer connected.
      */
-    private void registerHeaderSyncService() {
-        ElectrumServer.HeaderSyncService headerSyncService = new ElectrumServer.HeaderSyncService();
+    private void registerHeaderSyncService(com.sparrowwallet.drongo.Coin coin) {
+        //One for each connection, acting on the tips of its own coin alone: the tip of one chain must not restart the sync of another
+        ElectrumServer.HeaderSyncService headerSyncService = new ElectrumServer.HeaderSyncService(coin);
+        headerSyncServices.put(coin, headerSyncService);
         headerSyncService.setPeriod(Duration.seconds(ElectrumServer.HeaderSyncService.RETRY_PERIOD_SECS));
         headerSyncService.setRestartOnFailure(true);
         EventManager.get().register(headerSyncService);
@@ -521,6 +766,15 @@ public class AppServices {
             Tor.setDefault(torService.getValue());
             torService.cancel();
             if(onlineProperty.get() || Config.get().getMode() == Mode.ONLINE) {
+                //The connections that were waiting for Tor, which includes one that failed through the proxy and is waiting to retry. The
+                //connections of the other coins are live and are left as they are
+                for(com.sparrowwallet.drongo.Coin coin : List.copyOf(awaitingTor)) {
+                    ElectrumServer.ConnectionService waiting = connectionServices.get(coin);
+                    if(waiting != null) {
+                        restartService(waiting);
+                    }
+                }
+                awaitingTor.clear();
                 restartServices();
             }
             EventManager.get().post(new TorReadyStatusEvent());
@@ -565,16 +819,33 @@ public class AppServices {
         }
     }
 
-    private void fetchFeeRates() {
-        if(feeRatesService != null && !feeRatesService.isRunning() && Config.get().getMode() != Mode.OFFLINE) {
-            feeRatesService = createFeeRatesService();
+    //The fee rates of the given coin, fetched over its own connection. Null for the focused coin. A fetch still in flight for the coin is
+    //left to finish, and does not hold back the fetch of another coin
+    private void fetchFeeRates(com.sparrowwallet.drongo.Coin coin) {
+        com.sparrowwallet.drongo.Coin ratesCoin = coin == null ? com.sparrowwallet.drongo.Coin.get() : coin;
+        ElectrumServer.FeeRatesService running = feeRatesServices.get(ratesCoin);
+        if(started && (running == null || !running.isRunning()) && Config.get().getMode() != Mode.OFFLINE) {
+            ElectrumServer.FeeRatesService feeRatesService = createFeeRatesService(ratesCoin);
+            feeRatesServices.put(ratesCoin, feeRatesService);
             feeRatesService.start();
         }
     }
 
     private void fetchBlockSummaries(List<NewBlockEvent> newBlockEvents) {
-        if(isConnected()) {
-            ElectrumServer.BlockSummaryService blockSummaryService = new ElectrumServer.BlockSummaryService(newBlockEvents);
+        //Each chain's blocks are summarised over the connection that announced them
+        Map<com.sparrowwallet.drongo.Coin, List<NewBlockEvent>> coinBlockEvents = new LinkedHashMap<>();
+        for(NewBlockEvent newBlockEvent : newBlockEvents) {
+            coinBlockEvents.computeIfAbsent(getEventCoin(newBlockEvent.getCoin()), coin -> new ArrayList<>()).add(newBlockEvent);
+        }
+
+        for(Map.Entry<com.sparrowwallet.drongo.Coin, List<NewBlockEvent>> entry : coinBlockEvents.entrySet()) {
+            fetchCoinBlockSummaries(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private void fetchCoinBlockSummaries(com.sparrowwallet.drongo.Coin coin, List<NewBlockEvent> newBlockEvents) {
+        if(isConnected(coin)) {
+            ElectrumServer.BlockSummaryService blockSummaryService = new ElectrumServer.BlockSummaryService(coin, newBlockEvents);
             blockSummaryService.setOnSucceeded(_ -> {
                 EventManager.get().post(blockSummaryService.getValue());
             });
@@ -645,7 +916,8 @@ public class AppServices {
         return get().interactionServices;
     }
 
-    public static HttpClientService getHttpClientService() {
+    //Synchronized: asked from the task threads of several coins at once, which must not each make a client or change its proxy halfway
+    public static synchronized HttpClientService getHttpClientService() {
         HostAndPort torProxy = getTorProxy();
         if(httpClientService == null) {
             httpClientService = new HttpClientService(torProxy);
@@ -860,18 +1132,46 @@ public class AppServices {
         return walletWindows.keySet().stream().mapToDouble(Window::getX).max().orElse(0d);
     }
 
+    //The connection service of the coin in front, or null where it has none. The coin in front and not the coin of a scope: these questions
+    //are about the app as the user sees it, and are also asked while a wallet of another coin is being opened under its own scope
+    private static ElectrumServer.ConnectionService focusedConnectionService() {
+        return get().connectionServices.get(com.sparrowwallet.drongo.Coin.getGlobal());
+    }
+
+    /** Whether the connection of the coin in front is being made, for the interface as a whole. */
     public static boolean isConnecting() {
-        return get().connectionService != null && get().connectionService.isConnecting();
+        ElectrumServer.ConnectionService service = focusedConnectionService();
+        return service != null && service.isConnecting();
     }
 
+    /**
+     * Whether the connection of the coin in front is up, for the interface as a whole. Code acting for a wallet or a connection event asks
+     * isConnected(coin), which names the coin.
+     */
     public static boolean isConnected() {
-        return onlineProperty.get() && get().connectionService != null && get().connectionService.isConnected();
+        if(!onlineProperty.get()) {
+            return false;
+        }
+
+        ElectrumServer.ConnectionService service = focusedConnectionService();
+        return service != null && service.isConnected();
     }
 
+    /**
+     * Stops every coin's connection, and returns whether any was running. For the server settings, which are then edited with nothing
+     * reading them.
+     */
     public static boolean cancelConnection() {
-        if(get().connectionService != null && get().connectionService.isRunning()) {
+        AppServices appServices = get();
+        boolean running = false;
+        for(ElectrumServer.ConnectionService service : appServices.connectionServices.values()) {
+            running |= service.isRunning();
+        }
+
+        if(running) {
+            connectionStates.offline();
             onlineProperty.set(false);
-            get().connectionService.cancel();
+            appServices.cancelConnections();
             return true;
         }
 
@@ -882,26 +1182,105 @@ public class AppServices {
         return onlineProperty;
     }
 
+    /**
+     * Whether the user wants the app online, which is one choice for every coin. It is not whether anything is connected: the online property
+     * above is also turned off by a connection that fails, while the app goes on trying because this still holds.
+     */
+    public static boolean isOnlineWanted() {
+        return Config.get().getMode() == Mode.ONLINE;
+    }
+
+    /** What the connection of the given coin is doing. A coin with no connection of its own is not connected, whatever another coin's is. */
+    public static CoinConnectionState getConnectionState(com.sparrowwallet.drongo.Coin coin) {
+        return connectionStates.get(coin);
+    }
+
+    /** Whether the given coin's server is connected, as the connection events have reported it. */
+    public static boolean isConnected(com.sparrowwallet.drongo.Coin coin) {
+        return connectionStates.isConnected(coin);
+    }
+
+    /**
+     * Reads a setting of the given coin. The settings resolve the coin the calling thread is scoped to, so the scope is held for the read alone:
+     * never across a dialog, an event post or the start of a service, each of which would then run as that coin. With no coin the read is made
+     * as the caller stands.
+     */
+    static <T> T forCoin(com.sparrowwallet.drongo.Coin coin, Supplier<T> read) {
+        if(coin == null) {
+            return read.get();
+        }
+
+        com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(coin);
+        try {
+            return read.get();
+        } finally {
+            com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+        }
+    }
+
+    /** The type of server configured for the given coin, or for the focused coin where none is given. */
+    public static ServerType getServerType(com.sparrowwallet.drongo.Coin coin) {
+        return forCoin(coin, () -> Config.get().getServerType());
+    }
+
+    /** The display name of the server configured for the given coin, or for the focused coin where none is given. */
+    public static String getServerDisplayName(com.sparrowwallet.drongo.Coin coin) {
+        return forCoin(coin, () -> Config.get().getServerDisplayName());
+    }
+
+    /**
+     * The coin meant by a caller that names none: the coin its thread is scoped to, and outside a scope the focused coin on the application
+     * thread only, where it is the coin of the tab in front. On any other thread without a scope this fails naming the caller, as the lookup of
+     * a connection does (CoinConnections.currentCoin), so that a tip or a fee rate of the focused coin is never taken for another chain's.
+     * Code acting for a wallet passes the wallet's coin instead.
+     */
+    private static com.sparrowwallet.drongo.Coin currentCoin() {
+        return CoinConnections.currentCoin();
+    }
+
+    /** The height of the focused coin's chain tip, for the interface. See getCurrentBlockHeight(Coin) for a wallet. */
     public static Integer getCurrentBlockHeight() {
-        ChainTip tip = announcedTip;
-        return tip == null ? null : tip.height();
+        return getCurrentBlockHeight(currentCoin());
+    }
+
+    /**
+     * The height of the tip the given coin's server last announced, or null where none has. Never another coin's height: a wallet takes the
+     * height of its own chain or none.
+     */
+    public static Integer getCurrentBlockHeight(com.sparrowwallet.drongo.Coin coin) {
+        return chainState.getHeight(coin);
     }
 
     public static BlockHeader getLatestBlockHeader() {
-        ChainTip tip = announcedTip;
+        return getLatestBlockHeader(currentCoin());
+    }
+
+    public static BlockHeader getLatestBlockHeader(com.sparrowwallet.drongo.Coin coin) {
+        ChainTip tip = chainState.getTip(coin);
         return tip == null ? null : tip.header();
     }
 
     /**
-     * The chain tip as the connected server last announced it, whose height and header are written together. A reader needing both must take them from
-     * one of these, since the two accessors above read the tip separately and can straddle a new block, pairing a new height with the previous header.
+     * The chain tip as the server of the focused coin (or of the coin the thread is scoped to) last announced it, whose height and header are written
+     * together. A reader needing both must take them from one of these, since the two accessors above read the tip separately and can straddle a new
+     * block, pairing a new height with the previous header.
      */
     public static ChainTip getAnnouncedTip() {
-        return announcedTip;
+        return getAnnouncedTip(currentCoin());
     }
 
+    /** The chain tip the given coin's server last announced, or null where none has. */
+    public static ChainTip getAnnouncedTip(com.sparrowwallet.drongo.Coin coin) {
+        return chainState.getTip(coin);
+    }
+
+    /** Sets the tip of the coin the no argument accessors above read, so that what is set here is what they return. */
     public static void setAnnouncedTip(ChainTip announcedTip) {
-        AppServices.announcedTip = announcedTip;
+        setAnnouncedTip(currentCoin(), announcedTip);
+    }
+
+    public static void setAnnouncedTip(com.sparrowwallet.drongo.Coin coin, ChainTip announcedTip) {
+        chainState.setTip(coin, announcedTip);
     }
 
     public static Map<Integer, BlockSummary> getBlockSummaries() {
@@ -912,32 +1291,49 @@ public class AppServices {
         return blockSummaries.get(coin);
     }
 
+    /** The default fee rate of the focused coin, for the interface. Code acting for a wallet passes the wallet's coin. */
     public static Double getDefaultFeeRate() {
+        return getDefaultFeeRate(com.sparrowwallet.drongo.Coin.get());
+    }
+
+    /** The given coin's fee rate for the default block target, or its fallback rate until its server has reported rates. */
+    public static Double getDefaultFeeRate(com.sparrowwallet.drongo.Coin coin) {
         int defaultTarget = TARGET_BLOCKS_RANGE.get((TARGET_BLOCKS_RANGE.size() / 2) - 1);
-        return getTargetBlockFeeRates() == null ? getFallbackFeeRate() : getTargetBlockFeeRates().get(defaultTarget);
+        Map<Integer, Double> coinFeeRates = getTargetBlockFeeRates(coin);
+        return coinFeeRates == null ? getFallbackFeeRate(coin) : coinFeeRates.get(defaultTarget);
     }
 
     public static Double getMinimumFeeRate() {
+        return getMinimumFeeRate(com.sparrowwallet.drongo.Coin.get());
+    }
+
+    public static Double getMinimumFeeRate(com.sparrowwallet.drongo.Coin coin) {
         //Rates are absent until this coin's server has reported, which is every switch to a coin not yet
         //connected in this session
-        Map<Integer, Double> coinFeeRates = getTargetBlockFeeRates();
+        Map<Integer, Double> coinFeeRates = getTargetBlockFeeRates(coin);
         Optional<Double> optMinFeeRate = coinFeeRates == null ? Optional.empty() : coinFeeRates.values().stream().min(Double::compareTo);
-        Double minRate = optMinFeeRate.orElse(getFallbackFeeRate());
+        Double minRate = optMinFeeRate.orElse(getFallbackFeeRate(coin));
         return Math.max(minRate, Transaction.DUST_RELAY_TX_FEE);
     }
 
-    private static List<Double> baseFeeRatesRange() {
+    private static List<Double> baseFeeRatesRange(com.sparrowwallet.drongo.Coin coin) {
         //Litecoin keeps Bitcoin's fee scale; the other Scrypto chains have ~1000x higher nominal fees.
-        return com.sparrowwallet.drongo.Coin.get() == com.sparrowwallet.drongo.Coin.LITECOIN ? LONG_FEE_RATES_RANGE : HIGH_FEE_RATES_RANGE;
+        return coin == com.sparrowwallet.drongo.Coin.LITECOIN ? LONG_FEE_RATES_RANGE : HIGH_FEE_RATES_RANGE;
     }
 
+    /** The long fee range of the focused coin, for the interface. A slider made for a wallet passes the wallet's coin. */
     public static List<Double> getLongFeeRatesRange() {
+        return getLongFeeRatesRange(currentCoin());
+    }
+
+    public static List<Double> getLongFeeRatesRange(com.sparrowwallet.drongo.Coin coin) {
+        Double minimumRelayFeeRate = getKnownMinimumRelayFeeRate(coin);
         if(minimumRelayFeeRate == null || minimumRelayFeeRate >= Transaction.DEFAULT_MIN_RELAY_FEE) {
-            return baseFeeRatesRange();
+            return baseFeeRatesRange(coin);
         } else {
             List<Double> longFeeRatesRange = new ArrayList<>();
             longFeeRatesRange.add(minimumRelayFeeRate);
-            longFeeRatesRange.addAll(baseFeeRatesRange());
+            longFeeRatesRange.addAll(baseFeeRatesRange(coin));
             return longFeeRatesRange;
         }
     }
@@ -951,11 +1347,16 @@ public class AppServices {
     }
 
     public static List<Double> getFeeRatesRange() {
+        return getFeeRatesRange(currentCoin());
+    }
+
+    public static List<Double> getFeeRatesRange(com.sparrowwallet.drongo.Coin coin) {
+        Double minimumRelayFeeRate = getKnownMinimumRelayFeeRate(coin);
         if(minimumRelayFeeRate == null || minimumRelayFeeRate >= Transaction.DEFAULT_MIN_RELAY_FEE) {
-            List<Double> base = baseFeeRatesRange();
+            List<Double> base = baseFeeRatesRange(coin);
             return base.subList(0, base.size() - 3);
         } else {
-            List<Double> longFeeRatesRange = getLongFeeRatesRange();
+            List<Double> longFeeRatesRange = getLongFeeRatesRange(coin);
             return longFeeRatesRange.subList(0, longFeeRatesRange.size() - 4);
         }
     }
@@ -966,55 +1367,68 @@ public class AppServices {
 
     public static Double getNextBlockMedianFeeRate(com.sparrowwallet.drongo.Coin coin) {
         Double nextBlockMedianFeeRate = blockSummaries.getNextBlockMedianFeeRate(coin);
-        return nextBlockMedianFeeRate == null ? getDefaultFeeRate() : nextBlockMedianFeeRate;
+        //The default of the coin asked about, not of the focused one: the two are on different fee scales
+        return nextBlockMedianFeeRate == null ? getDefaultFeeRate(coin) : nextBlockMedianFeeRate;
     }
 
     public static double getFallbackFeeRate() {
+        return getFallbackFeeRate(com.sparrowwallet.drongo.Coin.get());
+    }
+
+    public static double getFallbackFeeRate(com.sparrowwallet.drongo.Coin coin) {
         //Never below the coin's recommended rate: a flat 1 sat/vB on testnet (or 20 on mainnet) is under DINGO's and LKY's floor
-        return com.sparrowwallet.drongo.Coin.get().getFallbackFeeRate(Network.get());
+        return coin.getFallbackFeeRate(Network.get());
     }
 
+    /** The target block fee rates of the focused coin, for the interface. Code acting for a wallet passes the wallet's coin. */
     public static Map<Integer, Double> getTargetBlockFeeRates() {
+        return getTargetBlockFeeRates(com.sparrowwallet.drongo.Coin.get());
+    }
+
+    public static Map<Integer, Double> getTargetBlockFeeRates(com.sparrowwallet.drongo.Coin coin) {
         //Null when this coin has not reported rates yet, which every caller already handles by falling back
-        return targetBlockFeeRates.get(com.sparrowwallet.drongo.Coin.get());
+        return targetBlockFeeRates.get(coin);
     }
 
+    /** The mempool histogram of the focused coin, for the interface. */
     public static TreeMap<Date, Set<MempoolRateSize>> getMempoolHistogram() {
-        return mempoolHistogram;
+        return getMempoolHistogram(currentCoin());
     }
 
-    private void addMempoolRateSizes(Set<MempoolRateSize> rateSizes) {
-        if(rateSizes.isEmpty()) {
-            return;
-        }
-
-        LocalDateTime dateMinute = LocalDateTime.now().truncatedTo(ChronoUnit.MINUTES);
-        if(mempoolHistogram.isEmpty()) {
-            mempoolHistogram.put(Date.from(dateMinute.minusMinutes(1).atZone(ZoneId.systemDefault()).toInstant()), rateSizes);
-        }
-
-        mempoolHistogram.put(Date.from(dateMinute.atZone(ZoneId.systemDefault()).toInstant()), rateSizes);
-
-        Date yesterday = Date.from(LocalDateTime.now().minusDays(1).atZone(ZoneId.systemDefault()).toInstant());
-        mempoolHistogram.keySet().removeIf(date -> date.before(yesterday));
-
-        ZonedDateTime twoHoursAgo = LocalDateTime.now().minusHours(2).atZone(ZoneId.systemDefault());
-        mempoolHistogram.keySet().removeIf(date -> {
-            ZonedDateTime dateTime = date.toInstant().atZone(ZoneId.systemDefault());
-            return dateTime.isBefore(twoHoursAgo) && (dateTime.getMinute() % 10 != 0);
-        });
+    /** The mempool histogram of the given coin, which is empty until its server has reported a mempool. Never null. */
+    public static TreeMap<Date, Set<MempoolRateSize>> getMempoolHistogram(com.sparrowwallet.drongo.Coin coin) {
+        return chainState.getMempoolHistogram(coin);
     }
 
     public static Double getConfiguredMinimumRelayFeeRate(Config config) {
         return config.getMinRelayFeeRate() >= 0d && config.getMinRelayFeeRate() < Transaction.DEFAULT_MIN_RELAY_FEE ? config.getMinRelayFeeRate() : null;
     }
 
+    //The rate in use for the coin where one is known: its server's, or failing that the one the configuration held at startup. Null where
+    //there is neither, which the fee ranges tell apart from the default
+    private static Double getKnownMinimumRelayFeeRate(com.sparrowwallet.drongo.Coin coin) {
+        Double minimumRelayFeeRate = chainState.getMinimumRelayFeeRate(coin);
+        return minimumRelayFeeRate == null ? configuredMinimumRelayFeeRate : minimumRelayFeeRate;
+    }
+
+    /** The minimum relay fee rate of the focused coin, for the interface. */
     public static Double getMinimumRelayFeeRate() {
+        return getMinimumRelayFeeRate(currentCoin());
+    }
+
+    /** The minimum relay fee rate in use for the given coin: the default where neither its server nor the configuration has set one. */
+    public static Double getMinimumRelayFeeRate(com.sparrowwallet.drongo.Coin coin) {
+        Double minimumRelayFeeRate = getKnownMinimumRelayFeeRate(coin);
         return minimumRelayFeeRate == null ? Transaction.DEFAULT_MIN_RELAY_FEE : minimumRelayFeeRate;
     }
 
     public static Double getServerMinimumRelayFeeRate() {
-        return serverMinimumRelayFeeRate;
+        return getServerMinimumRelayFeeRate(currentCoin());
+    }
+
+    /** The minimum relay fee rate the given coin's server reported, or null where it has reported none. */
+    public static Double getServerMinimumRelayFeeRate(com.sparrowwallet.drongo.Coin coin) {
+        return chainState.getServerMinimumRelayFeeRate(coin);
     }
 
     public static CurrencyRate getFiatCurrencyExchangeRate() {
@@ -1062,20 +1476,38 @@ public class AppServices {
         return Storage.isWalletFile(file);
     }
 
+    /** Changes the public server of the focused coin, for the settings of the coin in front. */
     public boolean changePublicServer() {
-        List<PolicyType> policyTypes = getOpenWallets().keySet().stream().map(Wallet::getPolicyType).filter(Objects::nonNull).collect(Collectors.toList());
-        return changePublicServer(policyTypes.isEmpty() ? List.of(PolicyType.SINGLE_HD) : policyTypes);
+        return changePublicServer(com.sparrowwallet.drongo.Coin.get());
     }
 
-    private boolean changePublicServer(List<PolicyType> policyTypes) {
-        Config config = Config.get();
-        List<Server> otherServers = PublicElectrumServer.getServers().stream().filter(pes -> pes.supportsAllPolicyTypes(policyTypes))
-                .map(PublicElectrumServer::getServer).filter(server -> !server.equals(config.getPublicElectrumServer())).collect(Collectors.toList());
-        if(!otherServers.isEmpty()) {
-            config.setPublicElectrumServer(otherServers.get(ThreadLocalRandom.current().nextInt(otherServers.size())));
-            return true;
-        }
-        return false;
+    /**
+     * Changes the public server of the given coin to another of its own that can serve its open wallets, and returns whether there was one.
+     * A failure names the coin of the connection or the wallet that failed, so the server of the coin in front is never the one dropped
+     * for it.
+     */
+    public boolean changePublicServer(com.sparrowwallet.drongo.Coin coin) {
+        return changePublicServer(coin, publicServerPolicyTypes(getOpenWallets().keySet(), coin));
+    }
+
+    //What a public server of the given coin must support: the policy types of that coin's open wallets, which are the ones it serves
+    static List<PolicyType> publicServerPolicyTypes(Collection<Wallet> openWallets, com.sparrowwallet.drongo.Coin coin) {
+        List<PolicyType> policyTypes = openWallets.stream().filter(wallet -> wallet.getCoin() == coin).map(Wallet::getPolicyType).filter(Objects::nonNull).collect(Collectors.toList());
+        return policyTypes.isEmpty() ? List.of(PolicyType.SINGLE_HD) : policyTypes;
+    }
+
+    //The list of public servers and the setting changed are both the given coin's: each resolves the coin of the thread's scope
+    static boolean changePublicServer(com.sparrowwallet.drongo.Coin coin, List<PolicyType> policyTypes) {
+        return forCoin(coin, () -> {
+            Config config = Config.get();
+            List<Server> otherServers = PublicElectrumServer.getServers().stream().filter(pes -> pes.supportsAllPolicyTypes(policyTypes))
+                    .map(PublicElectrumServer::getServer).filter(server -> !server.equals(config.getPublicElectrumServer())).collect(Collectors.toList());
+            if(!otherServers.isEmpty()) {
+                config.setPublicElectrumServer(otherServers.get(ThreadLocalRandom.current().nextInt(otherServers.size())));
+                return true;
+            }
+            return false;
+        });
     }
 
     public static Optional<ButtonType> showWarningDialog(String title, String content, ButtonType... buttons) {
@@ -1613,23 +2045,51 @@ public class AppServices {
 
     @Subscribe
     public void newConnection(ConnectionEvent event) {
-        setAnnouncedTip(new ChainTip(event.getBlockHeight(), event.getBlockHeader()));
-        System.setProperty(Network.BLOCK_HEIGHT_PROPERTY, Integer.toString(event.getBlockHeight()));
+        //Everything the connection reports is filed under its own coin, not the focused one: focus can move while a connection is made
+        com.sparrowwallet.drongo.Coin eventCoin = getEventCoin(event.getCoin());
+        connectionStates.connected(eventCoin);
+        setAnnouncedTip(eventCoin, new ChainTip(event.getBlockHeight(), event.getBlockHeader()));
+        setBlockHeightProperty(eventCoin, event.getBlockHeight());
         if(getConfiguredMinimumRelayFeeRate(Config.get()) == null) {
-            minimumRelayFeeRate = event.getMinimumRelayFeeRate() == null ? Transaction.DEFAULT_MIN_RELAY_FEE : event.getMinimumRelayFeeRate();
+            chainState.setMinimumRelayFeeRate(eventCoin, event.getMinimumRelayFeeRate() == null ? Transaction.DEFAULT_MIN_RELAY_FEE : event.getMinimumRelayFeeRate());
         }
-        serverMinimumRelayFeeRate = event.getMinimumRelayFeeRate();
-        Config.get().addRecentServer();
+        chainState.setServerMinimumRelayFeeRate(eventCoin, event.getMinimumRelayFeeRate());
+        //The server that was connected to is the event's coin's, which is recorded in that coin's settings
+        forCoin(eventCoin, () -> Config.get().addRecentServer());
 
         FeeRatesSource feeRatesSource = Config.get().getFeeRatesSource();
         feeRatesSource = (feeRatesSource == null ? FeeRatesSource.getDefault() : feeRatesSource);
         if(feeRatesSource.supportsNetwork(Network.get()) && feeRatesSource.isExternal()) {
-            fetchFeeRates();
+            fetchFeeRates(eventCoin);
         }
 
-        if(!blockSummaries.get(getServerCoin()).containsKey(getCurrentBlockHeight())) {
-            fetchBlockSummaries(Collections.emptyList());
+        Integer eventCoinHeight = getCurrentBlockHeight(eventCoin);
+        if(eventCoinHeight == null || !blockSummaries.get(eventCoin).containsKey(eventCoinHeight)) {
+            fetchCoinBlockSummaries(eventCoin, Collections.emptyList());
         }
+    }
+
+    //The height MwebStatusChecker measures the MWEB sync against. MWEB is Litecoin's, so only Litecoin's tip is written: another chain's
+    //height here (Dogecoin's is twice Litecoin's) would be reported as an MWEB sync that is half done
+    private static void setBlockHeightProperty(com.sparrowwallet.drongo.Coin coin, int height) {
+        if(coin == com.sparrowwallet.drongo.Coin.LITECOIN) {
+            System.setProperty(Network.BLOCK_HEIGHT_PROPERTY, Integer.toString(height));
+        }
+    }
+
+    @Subscribe
+    public void connectionStart(ConnectionStartEvent event) {
+        connectionStates.connecting(event.getCoin());
+    }
+
+    @Subscribe
+    public void connectionFailed(ConnectionFailedEvent event) {
+        connectionStates.failed(event.getCoin());
+    }
+
+    @Subscribe
+    public void disconnection(DisconnectionEvent event) {
+        connectionStates.disconnected(event.getCoin());
     }
 
     @Subscribe
@@ -1639,8 +2099,9 @@ public class AppServices {
 
     @Subscribe
     public void newBlock(NewBlockEvent event) {
-        setAnnouncedTip(new ChainTip(event.getHeight(), event.getBlockHeader()));
-        System.setProperty(Network.BLOCK_HEIGHT_PROPERTY, Integer.toString(event.getHeight()));
+        com.sparrowwallet.drongo.Coin eventCoin = getEventCoin(event.getCoin());
+        setAnnouncedTip(eventCoin, new ChainTip(event.getHeight(), event.getBlockHeader()));
+        setBlockHeightProperty(eventCoin, event.getHeight());
         String status = "Updating to new block height " + event.getHeight();
         EventManager.get().post(new StatusEvent(status));
         newBlockSubject.onNext(event);
@@ -1648,19 +2109,25 @@ public class AppServices {
 
     @Subscribe
     public void blockSummary(BlockSummaryEvent event) {
-        //Same coin as the server that produced them; currentBlockHeight is that server's tip
-        blockSummaries.update(getServerCoin(), event.getBlockSummaryMap(), event.getNextBlockMedianFeeRate(), getCurrentBlockHeight());
+        //Filed under the coin of the task that fetched them, and pruned against that coin's own tip
+        com.sparrowwallet.drongo.Coin eventCoin = getEventCoin(event.getCoin());
+        blockSummaries.update(eventCoin, event.getBlockSummaryMap(), event.getNextBlockMedianFeeRate(), getCurrentBlockHeight(eventCoin));
     }
 
     @Subscribe
     public void feesUpdated(FeeRatesUpdatedEvent event) {
-        //Filed under the coin whose server produced them, not the focused one - the rates came from the
-        //connection, and focus can move while a fetch is in flight
-        com.sparrowwallet.drongo.Coin ratesCoin = getServerCoin();
+        //Filed under the coin whose connection or task produced them, not the focused one - focus can move
+        //while a fetch is in flight
+        com.sparrowwallet.drongo.Coin ratesCoin = getEventCoin(event.getCoin());
         if(event.getTargetBlockFeeRates() != null) {
             targetBlockFeeRates.put(ratesCoin, event.getTargetBlockFeeRates());
         }
         blockSummaries.setNextBlockMedianFeeRate(ratesCoin, event.getNextBlockMedianFeeRate());
+    }
+
+    //The coin an event is filed under: its own, or for an event that names none, the connected coin as before events carried one
+    private static com.sparrowwallet.drongo.Coin getEventCoin(com.sparrowwallet.drongo.Coin eventCoin) {
+        return eventCoin == null ? getServerCoin() : eventCoin;
     }
 
     private static com.sparrowwallet.drongo.Coin getServerCoin() {
@@ -1679,16 +2146,17 @@ public class AppServices {
 
     @Subscribe
     public void mempoolRateSizes(MempoolRateSizesUpdatedEvent event) {
+        //A mempool is one chain's: it is added to the histogram of the coin whose connection reported it
         if(event.getMempoolRateSizes() != null) {
-            addMempoolRateSizes(event.getMempoolRateSizes());
+            chainState.addMempoolRateSizes(getEventCoin(event.getCoin()), event.getMempoolRateSizes());
         }
     }
 
     @Subscribe
     public void feeRateSourceChanged(FeeRatesSourceChangedEvent event) {
-        //Perform once-off fee rates retrieval to immediately change displayed rates
-        fetchFeeRates();
-        fetchBlockSummaries(Collections.emptyList());
+        //Perform once-off fee rates retrieval to immediately change displayed rates, which are the focused coin's
+        fetchFeeRates(null);
+        fetchCoinBlockSummaries(com.sparrowwallet.drongo.Coin.get(), Collections.emptyList());
     }
 
     @Subscribe
@@ -1730,6 +2198,7 @@ public class AppServices {
     public void openWallets(OpenWalletsEvent event) {
         if(event.getWalletTabDataList().isEmpty()) {
             List<WalletTabData> closedTabData = walletWindows.remove(event.getWindow());
+            openWalletTabs = List.copyOf(walletWindows.values().stream().flatMap(Collection::stream).toList());
             if(closedTabData != null && !closedTabData.isEmpty()) {
                 EventManager.get().post(new WalletTabsClosedEvent(closedTabData));
             }
@@ -1738,6 +2207,7 @@ public class AppServices {
         }
 
         List<WalletTabData> allWallets = walletWindows.values().stream().flatMap(Collection::stream).collect(Collectors.toList());
+        openWalletTabs = List.copyOf(allWallets);
 
         Platform.runLater(() -> {
             if(!Window.getWindows().isEmpty()) {
@@ -1774,6 +2244,10 @@ public class AppServices {
             deviceEnumerateService.cancel();
             EventManager.get().post(new UsbDeviceEvent(Collections.emptyList()));
         }
+
+        //A coin that keeps its own connection is connected from its first open wallet until its last one closes. The connections of the
+        //coins whose wallets stay open are not touched
+        matchConnections(null);
     }
 
     @Subscribe
@@ -1783,22 +2257,13 @@ public class AppServices {
         }
     }
 
-    //The app is only online once a connection has succeeded. A switch to another coin reconnects whenever the app means to
-    //be online, so a coin whose server is down at startup cannot keep the others offline; only offline by choice stays so
-    static boolean reconnectsOnCoinChange(boolean online, boolean connecting, Mode mode, boolean hasServer) {
-        return hasServer && (online || connecting || mode == Mode.ONLINE);
-    }
-
     @Subscribe
     public void activeCoinChanged(ActiveCoinChangedEvent event) {
-        //The server connection follows the active coin - drop the old chain's connection and reconnect
-        //under the newly focused coin's server configuration. Cancel closes the old transport and posts
-        //DisconnectionEvent; reset restores firstCall for a fresh connect.
-        if(reconnectsOnCoinChange(onlineProperty.get(), connectionService != null && connectionService.isRunning(), Config.get().getMode(), Config.get().hasServer())) {
-            restartService(connectionService);
-        } else if(connectionService != null && connectionService.isRunning()) {
-            connectionService.cancel();
-        }
+        //With a connection per coin every coin with an open wallet is connected already, on a server that pushes or on a web server, and
+        //nothing is restarted for any of them. With the setting off the app has one connection that follows the coin in front: the connection
+        //of the coin that has left the front is closed and forgotten, and the one that has come to the front is connected under its own
+        //server configuration. A service of the new coin that had stopped after a failure is tried again
+        matchConnections(event.getCoin());
 
         //Exchange rates are fetched for the active coin - refetch for the new one
         if(onlineProperty.get() && Config.get().isFetchRates()) {
@@ -1808,10 +2273,12 @@ public class AppServices {
 
     @Subscribe
     public void requestDisconnect(RequestDisconnectEvent event) {
+        //Also where a failed connection has already turned the online property off, so that its listener does not run
+        connectionStates.offline();
         onlineProperty.set(false);
         //Ensure services don't try to reconnect later
         Platform.runLater(() -> {
-            connectionService.cancel();
+            cancelConnections();
             ratesService.cancel();
             versionCheckService.cancel();
         });
@@ -1824,7 +2291,8 @@ public class AppServices {
 
     @Subscribe
     public void walletOpening(WalletOpeningEvent event) {
-        if(Config.get().getServerType() == ServerType.BITCOIN_CORE) {
+        //Asked of the wallet's own coin: its connection is the one its node is behind, whatever coin is in front
+        if(getServerType(event.getWallet().getCoin()) == ServerType.BITCOIN_CORE) {
             Platform.runLater(() -> restartBwt(event.getWallet()));
         }
     }
@@ -1838,20 +2306,24 @@ public class AppServices {
 
     @Subscribe
     public void walletHistoryChanged(WalletHistoryChangedEvent event) {
-        if(Config.get().getServerType() == ServerType.BITCOIN_CORE && event.getNestedHistoryChangedNodes().stream().anyMatch(node -> node.getTransactionOutputs().isEmpty())) {
+        if(getServerType(event.getWallet().getCoin()) == ServerType.BITCOIN_CORE && event.getNestedHistoryChangedNodes().stream().anyMatch(node -> node.getTransactionOutputs().isEmpty())) {
             Platform.runLater(() -> restartBwt(event.getWallet()));
         }
     }
 
     private void restartBwt(Wallet wallet) {
-        if(Config.get().getServerType() == ServerType.BITCOIN_CORE && connectionService != null && connectionService.isConnectionRunning() && wallet.isValid()) {
+        //The connection of the wallet's own coin, which is the one whose node the wallet is imported into
+        ElectrumServer.ConnectionService connectionService = connectionServices.get(wallet.getCoin());
+        if(getServerType(wallet.getCoin()) == ServerType.BITCOIN_CORE && connectionService != null && connectionService.isConnectionRunning() && wallet.isValid()) {
             connectionService.cancel();
         }
     }
 
     @Subscribe
     public void bwtShutdown(BwtShutdownEvent event) {
-        if(onlineProperty().get() && !connectionService.isRunning()) {
+        //The connection that was shut down is the event's coin's. One whose coin is no longer to be connected is not started again
+        ElectrumServer.ConnectionService connectionService = event.getCoin() == null ? null : connectionServices.get(event.getCoin());
+        if(onlineProperty().get() && connectionService != null && !connectionService.isRunning()) {
             connectionService.reset();
             connectionService.start();
         }
@@ -1859,19 +2331,55 @@ public class AppServices {
 
     @Subscribe
     public void walletHistoryFailed(WalletHistoryFailedEvent event) {
-        if(Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER && isConnected()) {
-            String currentName = Config.get().getServerDisplayName();
-            onlineProperty.set(false);
-            boolean changed = changePublicServer();
+        //The server that failed the load is the wallet's own coin's, and that is the one changed. A wallet whose coin is not connected has not
+        //been failed by any server, and the server of the coin in front is not dropped for it
+        com.sparrowwallet.drongo.Coin failedCoin = historyFailedCoin(event);
+        if(isConnected(failedCoin) && getServerType(failedCoin) == ServerType.PUBLIC_ELECTRUM_SERVER) {
+            String currentName = getServerDisplayName(failedCoin);
+            ElectrumServer.ConnectionService connectionService = connectionServices.get(failedCoin);
+            //With a connection per coin only this coin's connection is made again, and the others are left as they are. With the setting
+            //off the app has one connection, which is this coin's, and it is reconnected by going offline and online as before
+            boolean ownConnection = Config.get().isConnectionPerCoin();
+            if(!ownConnection) {
+                onlineProperty.set(false);
+            }
+            boolean changed = changePublicServer(failedCoin);
             if(changed) {
                 log.warn("Failed to fetch wallet history from " + currentName + ", reconnecting to another server...");
             } else {
-                log.warn("Failed to fetch wallet history from " + currentName + ", retrying later");
-                connectionService.setDelay(Duration.seconds(PRIVATE_SERVER_RETRY_PERIOD_SECS));
+                //The coin's one public server is connected to again after a wait that grows with each failure in a row, as it is after a
+                //failed connection. Reconnecting reads the history of every wallet of the coin again, which a server that is limiting
+                //requests would only refuse again. The failed loads of several wallets on one connection count as one failure
+                int retrySecs = singleServerRetries.historyFailed(failedCoin);
+                log.warn("Failed to fetch wallet history from " + currentName + ", retrying in " + retrySecs + "s");
+                if(connectionService != null) {
+                    connectionService.setDelay(Duration.seconds(retrySecs));
+                }
                 EventManager.get().post(new StatusEvent("Wallet load failed: No other public servers available that can serve the open wallets, retrying later..."));
             }
-            onlineProperty.set(true);
+            if(!ownConnection) {
+                onlineProperty.set(true);
+            } else if(connectionService != null) {
+                restartService(connectionService);
+            }
         }
+    }
+
+    @Subscribe
+    public void walletHistoryFinished(WalletHistoryFinishedEvent event) {
+        //The coin's server has answered a history load, so its next failure is the first again
+        if(SingleServerRetries.isAnswer(event)) {
+            singleServerRetries.reset(event.getWallet().getCoin());
+        }
+    }
+
+    //The coin whose server failed a wallet's history: the one the event names, which is the wallet's
+    static com.sparrowwallet.drongo.Coin historyFailedCoin(WalletHistoryFailedEvent event) {
+        if(event.getCoin() != null) {
+            return event.getCoin();
+        }
+
+        return event.getWallet() == null ? null : event.getWallet().getCoin();
     }
 
     @Subscribe

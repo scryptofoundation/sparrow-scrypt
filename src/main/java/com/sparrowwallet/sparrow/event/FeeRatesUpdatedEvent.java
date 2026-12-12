@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.event;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.sparrow.net.MempoolRateSize;
 
 import java.util.Map;
@@ -9,12 +10,8 @@ public class FeeRatesUpdatedEvent extends MempoolRateSizesUpdatedEvent {
     private final Map<Integer, Double> targetBlockFeeRates;
     private final Double nextBlockMedianFeeRate;
 
-    public FeeRatesUpdatedEvent(Map<Integer, Double> targetBlockFeeRates, Set<MempoolRateSize> mempoolRateSizes) {
-        this(targetBlockFeeRates, mempoolRateSizes, null);
-    }
-
-    public FeeRatesUpdatedEvent(Map<Integer, Double> targetBlockFeeRates, Set<MempoolRateSize> mempoolRateSizes, Double nextBlockMedianFeeRate) {
-        super(mempoolRateSizes);
+    public FeeRatesUpdatedEvent(Map<Integer, Double> targetBlockFeeRates, Set<MempoolRateSize> mempoolRateSizes, Double nextBlockMedianFeeRate, Coin coin) {
+        super(mempoolRateSizes, coin);
         this.targetBlockFeeRates = targetBlockFeeRates;
         this.nextBlockMedianFeeRate = nextBlockMedianFeeRate;
     }

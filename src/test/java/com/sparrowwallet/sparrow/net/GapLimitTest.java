@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.google.common.net.HostAndPort;
 import com.github.arteam.simplejsonrpc.client.Transport;
 import com.sparrowwallet.drongo.KeyPurpose;
@@ -27,6 +29,7 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ExtendWith(TestCoinScope.class)
 public class GapLimitTest {
     private static final long FEE = 200L;
     private static final int MAX_INDEX = 100;
@@ -54,11 +57,11 @@ public class GapLimitTest {
         Network.set(Network.TESTNET);
         previousServerType = Config.get().getServerType();
         Config.get().setServerType(ServerType.ELECTRUM_SERVER);
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
-        ElectrumServer.transport = new UnusedTransport();
-        ElectrumServer.serverCapability = null;
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
+        previousServerCapability = TestConnection.get().serverCapability;
+        TestConnection.get().transport = new UnusedTransport();
+        TestConnection.get().serverCapability = null;
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
     }
@@ -66,9 +69,9 @@ public class GapLimitTest {
     @AfterEach
     public void tearDown() {
         Config.get().setServerType(previousServerType);
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().serverCapability = previousServerCapability;
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
         Network.set(null);
@@ -77,7 +80,7 @@ public class GapLimitTest {
     @Test
     public void statusWithoutHistoryDoesNotExtendGap() throws Exception {
         Wallet wallet = softwareWallet();
-        ElectrumServer.electrumServerRpc = new HistoryServer(Map.of(), true);
+        TestConnection.get().electrumServerRpc = new HistoryServer(Map.of(), true);
         refresh(wallet);
         assertEquals(wallet.getGapLimit(), receiveChildren(wallet));
     }
@@ -88,7 +91,7 @@ public class GapLimitTest {
         Transaction unrelated = new Transaction();
         unrelated.addInput(Sha256Hash.wrap(String.format("%064x", 0xc0)), 0, new Script(new byte[0]));
         unrelated.addOutput(10_000L, softwareWallet(2).getNode(KeyPurpose.RECEIVE).getChildren().iterator().next().getAddress());
-        ElectrumServer.electrumServerRpc = new HistoryServer(Map.of(), true, unrelated);
+        TestConnection.get().electrumServerRpc = new HistoryServer(Map.of(), true, unrelated);
         refresh(wallet);
         assertEquals(wallet.getGapLimit(), receiveChildren(wallet));
     }
@@ -101,7 +104,7 @@ public class GapLimitTest {
         Transaction payment = new Transaction();
         payment.addInput(Sha256Hash.wrap(String.format("%064x", 0xc1)), 0, new Script(new byte[0]));
         payment.addOutput(10_000L, paid.getAddress());
-        ElectrumServer.electrumServerRpc = new HistoryServer(Map.of(ElectrumServer.getScriptHash(paid), payment), false);
+        TestConnection.get().electrumServerRpc = new HistoryServer(Map.of(ElectrumServer.getScriptHash(paid), payment), false);
         refresh(wallet);
         assertEquals(15 + wallet.getGapLimit() + 1, receiveChildren(wallet));
     }

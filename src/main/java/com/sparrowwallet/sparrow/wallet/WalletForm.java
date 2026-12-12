@@ -63,6 +63,11 @@ public class WalletForm {
 
     private boolean closed;
 
+    //When this wallet polls a web server for its history: on each block while its coin is in front, less often while it is not
+    private final WebPollSchedule webPollSchedule = new WebPollSchedule();
+    //Where a poll of a server that allows few requests has got to in its turn through the addresses it does not ask of every time
+    private int webPollCursor;
+
     private final BooleanProperty lockedProperty = new SimpleBooleanProperty(false);
 
     private final Disposable refreshNodesDisposable;
@@ -76,7 +81,7 @@ public class WalletForm {
                 .filter(walletNodes -> !walletNodes.isEmpty())
                 .observeOn(JavaFxScheduler.platform())
                 .subscribe(walletNodes -> {
-                    refreshHistory(AppServices.getCurrentBlockHeight(), new HashSet<>(walletNodes));
+                    refreshHistory(getCurrentBlockHeight(), new HashSet<>(walletNodes));
                 }, exception -> {
                     log.error("Error refreshing nodes", exception);
                 });
@@ -84,6 +89,15 @@ public class WalletForm {
 
     public Wallet getWallet() {
         return wallet;
+    }
+
+    /**
+     * The height of this wallet's own chain as its server last announced it, or null where it has not. A refresh stores the height it was
+     * started with into the wallet, and the wallet works out its chain's signature rule from that (Luckycoin, see Wallet.getSigHashPrefix),
+     * so it is never the height of the focused coin or of whichever chain is connected.
+     */
+    Integer getCurrentBlockHeight() {
+        return AppServices.getCurrentBlockHeight(wallet.getCoin());
     }
 
     public Wallet getMasterWallet() {
@@ -133,7 +147,7 @@ public class WalletForm {
     public void saveAndRefresh() throws IOException, StorageException {
         wallet.clearHistory();
         save();
-        refreshHistory(AppServices.getCurrentBlockHeight());
+        refreshHistory(getCurrentBlockHeight());
     }
 
     public void saveBackup() throws IOException {
@@ -164,7 +178,15 @@ public class WalletForm {
         }
 
         Wallet previousWallet = wallet.copy();
-        if(wallet.isValid() && AppServices.isConnected()) {
+        HistoryRefresh historyRefresh = wallet.isValid() ? historyRefresh(AppServices.isConnected(wallet.getCoin()), () -> AppServices.isConnected()) : HistoryRefresh.NONE;
+        if(historyRefresh == HistoryRefresh.WAIT) {
+            //Nothing has failed and no server is asked: the load is made when this wallet's coin connects. A nested wallet is loaded with its
+            //master, which is the one that says so
+            if(!wallet.isNested()) {
+                log.debug("History of " + wallet.getFullName() + " waits for its coin's connection");
+                EventManager.get().post(new WalletHistoryWaitingEvent(wallet));
+            }
+        } else if(historyRefresh == HistoryRefresh.LOAD) {
             if(log.isDebugEnabled()) {
                 log.debug(nodes == null ? wallet.getFullName() + " refreshing full wallet history" : wallet.getFullName() + " requesting node wallet history for " + nodeRangesToString(nodes));
             }
@@ -177,17 +199,49 @@ public class WalletForm {
         }
     }
 
+    enum HistoryRefresh { LOAD, WAIT, NONE }
+
+    /**
+     * What a request to refresh a wallet's history comes to. It is loaded where the wallet's own coin is connected. Where it is not but the app is
+     * connected, which is then for another coin, the wallet waits for its coin's connection: a load would only be refused. Where nothing is
+     * connected there is nothing to do, and the connection of its coin starts the load when it is made. The app's connection is only asked
+     * where the coin's is not.
+     */
+    static HistoryRefresh historyRefresh(boolean coinConnected, java.util.function.BooleanSupplier appConnected) {
+        if(coinConnected) {
+            return HistoryRefresh.LOAD;
+        }
+
+        return appConnected.getAsBoolean() ? HistoryRefresh.WAIT : HistoryRefresh.NONE;
+    }
+
     private void refreshHistoryHD(Wallet previousWallet, Integer blockHeight, List<Wallet> filterToWallets, Set<WalletNode> nodes) {
         Set<WalletNode> walletTransactionNodes = getWalletTransactionNodes(nodes);
         if(!wallet.isNested() && (walletTransactionNodes == null || !walletTransactionNodes.isEmpty())) {
             ElectrumServer.TransactionHistoryService historyService = new ElectrumServer.TransactionHistoryService(wallet, filterToWallets, walletTransactionNodes);
+            //A read of the whole history is not started on top of another by a new block: see WebPollSchedule
+            boolean fullRead = walletTransactionNodes == null;
+            if(fullRead) {
+                webPollSchedule.readStarted(System.currentTimeMillis());
+            }
+            historyService.setOnCancelled(workerStateEvent -> {
+                if(fullRead) {
+                    webPollSchedule.readFinished();
+                }
+            });
             historyService.setOnSucceeded(workerStateEvent -> {
+                if(fullRead) {
+                    webPollSchedule.readFinished();
+                }
                 if(historyService.getValue()) {
                     EventManager.get().post(new WalletHistoryFinishedEvent(wallet));
                     updateWallets(blockHeight, previousWallet);
                 }
             });
             historyService.setOnFailed(workerStateEvent -> {
+                if(fullRead) {
+                    webPollSchedule.readFinished();
+                }
                 handleHistoryFailed(previousWallet, workerStateEvent.getSource().getException());
             });
 
@@ -275,7 +329,7 @@ public class WalletForm {
     private void firePendingRefreshIfRequested() {
         if(spPendingRefresh) {
             spPendingRefresh = false;
-            Platform.runLater(() -> refreshHistory(AppServices.getCurrentBlockHeight()));
+            Platform.runLater(() -> refreshHistory(getCurrentBlockHeight()));
         }
     }
 
@@ -311,13 +365,13 @@ public class WalletForm {
             EventManager.get().post(new WalletHistoryWaitingEvent(wallet));
             updateWallets(null, previousWallet);
         } else {
-            if(AppServices.isConnected()) {
+            if(AppServices.isConnected(wallet.getCoin())) {
                 log.error("Error retrieving wallet history", exception);
             } else {
                 log.debug("Disconnected while retrieving wallet history", exception);
             }
 
-            EventManager.get().post(new WalletHistoryFailedEvent(wallet, exception));
+            EventManager.get().post(new WalletHistoryFailedEvent(wallet, exception, wallet.getCoin()));
 
             //A refresh can change the wallet before failing, as a silent payments scan does in adding the payments it finds before fetching their history.
             //The next refresh copies a wallet already holding those changes and would not report them, so they are saved here, without advancing the block height
@@ -584,7 +638,7 @@ public class WalletForm {
         if(spScanInProgress) {
             spPendingRefresh = true;
         } else {
-            refreshHistory(AppServices.getCurrentBlockHeight());
+            refreshHistory(getCurrentBlockHeight());
         }
     }
 
@@ -613,7 +667,7 @@ public class WalletForm {
             //Clear the cache - we will need to fetch everything again
             AppServices.clearTransactionHistoryCache(wallet);
             spSubscriptionHeld = false;
-            refreshHistory(AppServices.getCurrentBlockHeight());
+            refreshHistory(getCurrentBlockHeight());
         }
     }
 
@@ -649,22 +703,64 @@ public class WalletForm {
     public void newBlock(NewBlockEvent event) {
         //Check if wallet is valid to avoid saving wallets in initial setup. The block height comes from the
         //connected coin's chain - never store another chain's height into this wallet (one app, per-wallet coin).
-        if(wallet.isValid() && ElectrumServer.isConnectedTo(wallet.getCoin())) {
+        if(wallet.isValid() && isOwnCoin(event.getCoin(), wallet)) {
             updateWallet(event.getHeight(), wallet, wallet.copy(), Collections.emptyList());
 
-            //Esplora has no script hash push subscriptions - each new block triggers a history poll instead
-            if(ElectrumServer.isPollingBackend()) {
-                refreshHistory(event.getHeight());
+            //Esplora has no script hash push subscriptions - each new block triggers a history poll instead.
+            //Asked of the connection the block came from, which is this wallet's coin's, not of the focused coin's
+            //A wallet of a coin that is not in front polls less often, and catches up when its coin comes to the front (WebPollSchedule)
+            if(ElectrumServer.isPollingBackend(event.getCoin())
+                    && webPollSchedule.newBlock(wallet.getCoin() == com.sparrowwallet.drongo.Coin.getGlobal(), System.currentTimeMillis())) {
+                pollHistory(event.getHeight());
             }
         }
     }
 
     @Subscribe
+    public void coinCameToFront(ActiveCoinChangedEvent event) {
+        //A wallet on a web server that skipped a block while its coin was not in front reads its history now. With a server that pushes, and
+        //where no block was skipped, there is nothing to catch up with
+        if(wallet.isValid() && isOwnCoin(event.getCoin(), wallet) && AppServices.isConnected(wallet.getCoin())
+                && ElectrumServer.isPollingBackend(wallet.getCoin()) && webPollSchedule.cameToFront(System.currentTimeMillis())) {
+            pollHistory(getCurrentBlockHeight());
+        }
+    }
+
+    /**
+     * Reads the history of a wallet on a web (Esplora) server again. Such a server says nothing until it is asked, and a refresh asks only of the
+     * addresses it has not yet asked this connection of, which after the first load is none of them: what the server last said is forgotten
+     * first, so that every address is asked of again and one that has changed is fetched.
+     */
+    private void pollHistory(Integer blockHeight) {
+        if(ElectrumServer.isLimitedBackend(wallet.getCoin())) {
+            //The server allows few requests: it is asked of the addresses that can change, and of a few of the others in turn
+            WebPollAddresses.Selection selection = WebPollAddresses.select(wallet, webPollCursor);
+            webPollCursor = selection.nextCursor();
+            ElectrumServer.forgetSubscribedScriptHashes(wallet, selection.all());
+        } else {
+            ElectrumServer.forgetSubscribedScriptHashes(wallet);
+        }
+
+        //A refresh of the whole wallet either way, which asks only of what was forgotten and counts as the one read being made
+        refreshHistory(blockHeight);
+    }
+
+    @Subscribe
     public void connected(ConnectionEvent event) {
         //The connection belongs to one coin's chain - only wallets of that coin refresh from it
-        if(ElectrumServer.isConnectedTo(wallet.getCoin())) {
+        if(isOwnCoin(event.getCoin(), wallet)) {
+            webPollSchedule.polled(System.currentTimeMillis());
             refreshHistory(event.getBlockHeight());
         }
+    }
+
+    /**
+     * Whether a connection event of eventCoin is about this wallet's chain. The event names the coin of the connection it came from, so this does
+     * not depend on which connection is live when the event arrives. An event that names no coin is acted on by no wallet: a height or a history
+     * of an unknown chain is never taken.
+     */
+    static boolean isOwnCoin(com.sparrowwallet.drongo.Coin eventCoin, Wallet wallet) {
+        return eventCoin != null && eventCoin == wallet.getCoin();
     }
 
     @Subscribe
@@ -675,7 +771,7 @@ public class WalletForm {
             //since anything new to it still arrives on its script hash subscriptions
             Platform.runLater(() -> {
                 if(ElectrumServer.invalidateScriptHashesForReorg(wallet, event.getForkHeight())) {
-                    refreshHistory(AppServices.getCurrentBlockHeight());
+                    refreshHistory(getCurrentBlockHeight());
                 }
             });
         }
@@ -684,7 +780,7 @@ public class WalletForm {
     @Subscribe
     public void requestWalletRefresh(RequestWalletRefreshEvent event) {
         if(wallet.isValid() && !wallet.isNested() && wallet.equals(event.getWallet().resolveMasterWallet())) {
-            Platform.runLater(() -> refreshHistory(AppServices.getCurrentBlockHeight()));
+            Platform.runLater(() -> refreshHistory(getCurrentBlockHeight()));
         }
     }
 
@@ -856,7 +952,7 @@ public class WalletForm {
             }
 
             if(!newNodes.isEmpty()) {
-                Platform.runLater(() -> refreshHistory(AppServices.getCurrentBlockHeight(), newNodes));
+                Platform.runLater(() -> refreshHistory(getCurrentBlockHeight(), newNodes));
             }
         }
     }
@@ -915,7 +1011,7 @@ public class WalletForm {
         if(event.getWallet() == wallet) {
             List<Wallet> nestedWallets = event.getChildWallets().stream().filter(Wallet::isNested).collect(Collectors.toList());
             if(!nestedWallets.isEmpty()) {
-                Platform.runLater(() -> refreshHistory(AppServices.getCurrentBlockHeight(), nestedWallets, null));
+                Platform.runLater(() -> refreshHistory(getCurrentBlockHeight(), nestedWallets, null));
             }
         }
     }

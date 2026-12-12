@@ -315,6 +315,8 @@ public class SendController extends WalletFormController implements Initializabl
 
         feeRangeField.managedProperty().bind(feeRangeField.visibleProperty());
         feeRangeField.visibleProperty().bind(targetBlocksField.visibleProperty().not());
+        //The slider was made for the focused coin, which need not be this wallet's
+        feeRange.setCoin(getWalletForm().getWallet().getCoin());
         feeRange.valueProperty().addListener(feeRangeListener);
 
         blockTargetFeeRatesChart.managedProperty().bind(blockTargetFeeRatesChart.visibleProperty());
@@ -432,7 +434,7 @@ public class SendController extends WalletFormController implements Initializabl
             transactionDiagram.update(walletTransaction);
             updatePrivacyAnalysis(walletTransaction);
             createButton.setDisable(walletTransaction == null || isInsufficientFeeRate());
-            notificationButton.setDisable(walletTransaction == null || isInsufficientFeeRate() || !AppServices.isConnected());
+            notificationButton.setDisable(walletTransaction == null || isInsufficientFeeRate() || !AppServices.isConnected(getWalletForm().getWallet().getCoin()));
         });
 
         transactionDiagram.sceneProperty().addListener((observable, oldScene, newScene) -> {
@@ -632,8 +634,9 @@ public class SendController extends WalletFormController implements Initializabl
                 Wallet wallet = getWalletForm().getWallet();
                 Long userFee = userFeeSet.get() ? getFeeValueSats() : null;
                 double feeRate = getUserFeeRate();
-                double minRelayFeeRate = AppServices.getMinimumRelayFeeRate();
-                Integer currentBlockHeight = AppServices.getCurrentBlockHeight();
+                //Of the wallet's own chain, not of the tab in front: this also runs for a Send tab behind another coin's
+                double minRelayFeeRate = AppServices.getMinimumRelayFeeRate(wallet.getCoin());
+                Integer currentBlockHeight = AppServices.getCurrentBlockHeight(wallet.getCoin());
                 boolean groupByAddress = Config.get().isGroupByAddress();
                 boolean includeMempoolOutputs = Config.get().isIncludeMempoolOutputs();
                 BlockTransaction replacedTransaction = replacedTransactionProperty.get();
@@ -768,7 +771,7 @@ public class SendController extends WalletFormController implements Initializabl
         recentBlocksView.updateFeeRate(defaultRate);
         setFeeRangeRate(defaultRate);
         setFeeRate(getFeeRangeRate());
-        if(Network.get().equals(Network.MAINNET) && defaultRate == getFallbackFeeRate()) {
+        if(Network.get().equals(Network.MAINNET) && defaultRate == getFallbackFeeRate(getWalletForm().getWallet().getCoin())) {
             //Update the selected fee rate once fee rates have been received
             updateDefaultFeeRate = true;
         }
@@ -843,9 +846,11 @@ public class SendController extends WalletFormController implements Initializabl
     }
 
     private Map<Integer, Double> getTargetBlocksFeeRates() {
-        Map<Integer, Double> retrievedFeeRates = AppServices.getTargetBlockFeeRates();
+        //The rates of this wallet's own coin, whatever tab is in front: these chains are on different fee scales
+        com.sparrowwallet.drongo.Coin coin = getWalletForm().getWallet().getCoin();
+        Map<Integer, Double> retrievedFeeRates = AppServices.getTargetBlockFeeRates(coin);
         if(retrievedFeeRates == null) {
-            retrievedFeeRates = TARGET_BLOCKS_RANGE.stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> getFallbackFeeRate(),
+            retrievedFeeRates = TARGET_BLOCKS_RANGE.stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> getFallbackFeeRate(coin),
                     (u, v) -> { throw new IllegalStateException("Duplicate target blocks"); },
                     LinkedHashMap::new));
         }
@@ -871,7 +876,7 @@ public class SendController extends WalletFormController implements Initializabl
      * @return the fee rate to use when constructing a transaction
      */
     public Double getUserFeeRate() {
-        return (userFeeSet.get() ? AppServices.getMinimumRelayFeeRate() : getFeeRate());
+        return (userFeeSet.get() ? AppServices.getMinimumRelayFeeRate(getWalletForm().getWallet().getCoin()) : getFeeRate());
     }
 
     public Double getFeeRate() {
@@ -884,7 +889,7 @@ public class SendController extends WalletFormController implements Initializabl
 
     private Double getMinimumFeeRate() {
         Optional<Double> optMinFeeRate = getTargetBlocksFeeRates().values().stream().min(Double::compareTo);
-        double minRate = optMinFeeRate.orElse(getFallbackFeeRate());
+        double minRate = optMinFeeRate.orElse(getFallbackFeeRate(getWalletForm().getWallet().getCoin()));
         Double userFeeRate = getFeeRate();
         if(userFeeRate != null) {
             minRate = Math.min(userFeeRate, minRate);
@@ -893,11 +898,11 @@ public class SendController extends WalletFormController implements Initializabl
     }
 
     private Map<Date, Set<MempoolRateSize>> getMempoolHistogram() {
-        return AppServices.getMempoolHistogram();
+        return AppServices.getMempoolHistogram(getWalletForm().getWallet().getCoin());
     }
 
     public boolean isInsufficientFeeRate() {
-        return walletTransactionProperty.get() != null && walletTransactionProperty.get().getFeeRate() < AppServices.getMinimumRelayFeeRate();
+        return walletTransactionProperty.get() != null && walletTransactionProperty.get().getFeeRate() < AppServices.getMinimumRelayFeeRate(getWalletForm().getWallet().getCoin());
     }
 
     private void setFeeRate(Double feeRateAmt) {
@@ -958,7 +963,7 @@ public class SendController extends WalletFormController implements Initializabl
         Integer targetBlocks = getTargetBlocks(feeRateAmt);
         if(targetBlocks != null) {
             if(targetBlocks < FeeRatesSource.BLOCKS_IN_HALF_HOUR) {
-                Double maxFeeRate = AppServices.getFeeRatesRange().getLast();
+                Double maxFeeRate = AppServices.getFeeRatesRange(getWalletForm().getWallet().getCoin()).getLast();
                 Double highestBlocksRate = targetBlocksFeeRates.get(TARGET_BLOCKS_RANGE.get(0));
                 if(highestBlocksRate < maxFeeRate && feeRateAmt > (highestBlocksRate + ((maxFeeRate - highestBlocksRate) / 10))) {
                     feeRatePriority.setText("Overpaid");
@@ -1308,8 +1313,8 @@ public class SendController extends WalletFormController implements Initializabl
             List<UtxoSelector> utxoSelectors = List.of(new PresetUtxoSelector(walletTransaction.getSelectedUtxos().keySet(), true, false));
             Long userFee = userFeeSet.get() ? getFeeValueSats() : null;
             double feeRate = getUserFeeRate();
-            Double minRelayFeeRate = AppServices.getMinimumRelayFeeRate();
-            Integer currentBlockHeight = AppServices.getCurrentBlockHeight();
+            Double minRelayFeeRate = AppServices.getMinimumRelayFeeRate(getWalletForm().getWallet().getCoin());
+            Integer currentBlockHeight = AppServices.getCurrentBlockHeight(getWalletForm().getWallet().getCoin());
             boolean groupByAddress = Config.get().isGroupByAddress();
             boolean includeMempoolOutputs = Config.get().isIncludeMempoolOutputs();
 
@@ -1496,8 +1501,8 @@ public class SendController extends WalletFormController implements Initializabl
 
     @Subscribe
     public void feeRatesUpdated(FeeRatesUpdatedEvent event) {
-        //Rates come from the connected coin's server; another coin's Send tab must not take them
-        com.sparrowwallet.drongo.Coin ratesCoin = com.sparrowwallet.sparrow.net.ElectrumServer.getConnectedCoin();
+        //Rates come from one coin's server; another coin's Send tab must not take them
+        com.sparrowwallet.drongo.Coin ratesCoin = event.getCoin();
         if(ratesCoin != null && ratesCoin != getWalletForm().getWallet().coin()) {
             return;
         }
@@ -1518,7 +1523,7 @@ public class SendController extends WalletFormController implements Initializabl
         }
 
         if(updateDefaultFeeRate) {
-            if(getFeeRate() != null && Long.valueOf((long)getFallbackFeeRate()).equals(getFeeRate().longValue())) {
+            if(getFeeRate() != null && Long.valueOf((long)getFallbackFeeRate(getWalletForm().getWallet().getCoin())).equals(getFeeRate().longValue())) {
                 setDefaultFeeRate();
             }
             updateDefaultFeeRate = false;
@@ -1539,7 +1544,7 @@ public class SendController extends WalletFormController implements Initializabl
 
     @Subscribe
     public void blockSummary(BlockSummaryEvent event) {
-        com.sparrowwallet.drongo.Coin summaryCoin = com.sparrowwallet.sparrow.net.ElectrumServer.getConnectedCoin();
+        com.sparrowwallet.drongo.Coin summaryCoin = event.getCoin();
         if(summaryCoin != null && summaryCoin != getWalletForm().getWallet().coin()) {
             return;
         }
@@ -1747,6 +1752,12 @@ public class SendController extends WalletFormController implements Initializabl
 
     @Subscribe
     public void connection(ConnectionEvent event) {
+        //The relay floor is that of the connection's chain; another coin's Send tab keeps its own
+        com.sparrowwallet.drongo.Coin connectionCoin = event.getCoin();
+        if(connectionCoin != null && connectionCoin != getWalletForm().getWallet().getCoin()) {
+            return;
+        }
+
         if(!Objects.equals(event.getMinimumRelayFeeRate(), event.getPreviousMinimumRelayFeeRate())) {
             feeRange.updateFeeRange(event.getMinimumRelayFeeRate(), event.getPreviousMinimumRelayFeeRate());
             updateTransaction();

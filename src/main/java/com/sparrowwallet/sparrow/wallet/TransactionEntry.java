@@ -104,7 +104,15 @@ public class TransactionEntry extends Entry implements Comparable<TransactionEnt
     }
 
     public int calculateConfirmations() {
-        return blockTransaction.getConfirmations(AppServices.getCurrentBlockHeight() == null ? getWallet().getStoredBlockHeight() : AppServices.getCurrentBlockHeight());
+        //Counted against the tip of the wallet's own chain, and against the height the wallet last stored where that is not known
+        Integer currentBlockHeight = AppServices.getCurrentBlockHeight(getWallet().getCoin());
+        Integer tipHeight = currentBlockHeight == null ? getWallet().getStoredBlockHeight() : currentBlockHeight;
+        if(tipHeight == null) {
+            //Nothing to count against: a mined transaction has at least the one confirmation of its own block
+            return blockTransaction.getHeight() > 0 ? 1 : 0;
+        }
+
+        return blockTransaction.getConfirmations(tipHeight);
     }
 
     public boolean isCoinbase() {
@@ -265,12 +273,13 @@ public class TransactionEntry extends Entry implements Comparable<TransactionEnt
     }
 
     public Long getVSizeFromTip() {
-        if(!AppServices.getMempoolHistogram().isEmpty()) {
+        TreeMap<Date, Set<MempoolRateSize>> mempoolHistogram = AppServices.getMempoolHistogram(getWallet().getCoin());
+        if(!mempoolHistogram.isEmpty()) {
             Double feeRate = blockTransaction.getFeeRate();
             if(feeRate == null) {
                 return null;
             }
-            Set<MempoolRateSize> rateSizes = AppServices.getMempoolHistogram().get(AppServices.getMempoolHistogram().lastKey());
+            Set<MempoolRateSize> rateSizes = mempoolHistogram.get(mempoolHistogram.lastKey());
             return rateSizes.stream().filter(rateSize -> rateSize.getFee() > feeRate).mapToLong(MempoolRateSize::getVSize).sum();
         }
 

@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.google.common.net.HostAndPort;
 import com.github.arteam.simplejsonrpc.client.Transport;
 import com.sparrowwallet.drongo.KeyPurpose;
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * The history of a wallet with a nested BIP47 wallet, refreshed address by address as the server notifies them. Each of the two wallets holds the
  * transactions its own addresses refer to and is fetched for its own addresses only, in whichever order an unconfirmed transaction reaches them.
  */
+@ExtendWith(TestCoinScope.class)
 public class NestedWalletHistoryTest {
     private static final long PAYMENT = 10_000L;
 
@@ -67,13 +70,13 @@ public class NestedWalletHistoryTest {
         Network.set(Network.TESTNET);
         previousServerType = Config.get().getServerType();
         Config.get().setServerType(ServerType.ELECTRUM_SERVER);
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
+        previousServerCapability = TestConnection.get().serverCapability;
         server = new MempoolServer();
-        ElectrumServer.electrumServerRpc = server;
-        ElectrumServer.transport = new UnusedTransport();
-        ElectrumServer.serverCapability = null;
+        TestConnection.get().electrumServerRpc = server;
+        TestConnection.get().transport = new UnusedTransport();
+        TestConnection.get().serverCapability = null;
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
     }
@@ -81,9 +84,9 @@ public class NestedWalletHistoryTest {
     @AfterEach
     public void tearDown() {
         Config.get().setServerType(previousServerType);
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().serverCapability = previousServerCapability;
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
         Network.set(null);

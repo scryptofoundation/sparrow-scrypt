@@ -70,8 +70,8 @@ public final class CollectibleSendDialog {
             CollectiblesManager.Snapshot snapshot = snapshot(wallet);
             CollectibleSend.Inscribed inscribed = CollectibleSend.inscribedInput(wallet, satpoint);
             //Litecoin keeps the app's rate as before; another coin never takes a rate reported by a different coin's server
-            double minRelayFeeRate = coin == Coin.LITECOIN ? AppServices.getMinimumRelayFeeRate()
-                    : CollectibleSend.minRelayFeeRate(coin, ElectrumServer.getConnectedCoin(), AppServices.getMinimumRelayFeeRate());
+            double minRelayFeeRate = coin == Coin.LITECOIN ? AppServices.getMinimumRelayFeeRate(coin)
+                    : CollectibleSend.minRelayFeeRate(coin, (ElectrumServer.isConnectedTo(coin) ? coin : null), AppServices.getMinimumRelayFeeRate(coin));
             double feeRate = coin == Coin.LITECOIN ? choice.get().feeRate() : Math.max(choice.get().feeRate(), minRelayFeeRate);
             WalletTransaction walletTransaction;
             //Dust rules and addresses resolve per coin, so the build reads the wallet's coin whatever tab is selected
@@ -174,7 +174,7 @@ public final class CollectibleSendDialog {
             }
             try {
                 walletTransaction = CollectibleTransactions.sendRunes(wallet, inputs, choice.get().recipient(), rune.id(), choice.get().amount(),
-                        CollectibleSend.feeCandidates(wallet, snapshot), choice.get().feeRate(), AppServices.getMinimumRelayFeeRate());
+                        CollectibleSend.feeCandidates(wallet, snapshot), choice.get().feeRate(), AppServices.getMinimumRelayFeeRate(wallet.getCoin()));
             } catch(Exception e) {
                 problem = problem == null ? wallet.getFullDisplayName() + " holds the runes, but: " + e.getMessage() : problem;
                 continue;
@@ -225,8 +225,8 @@ public final class CollectibleSendDialog {
         recipient.setPromptText(coin == Coin.LITECOIN ? "ltc1p..." : coin.getCapitalizedName() + " address");
         recipient.setPrefColumnCount(42);
         TextField amount = new TextField();
-        FeeRangeSlider feeRange = new FeeRangeSlider();
-        feeRange.setFeeRate(AppServices.getDefaultFeeRate());
+        FeeRangeSlider feeRange = new FeeRangeSlider(coin);
+        feeRange.setFeeRate(AppServices.getDefaultFeeRate(coin));
         Label feeLabel = new Label();
         String rateUnit = coin == Coin.LITECOIN ? "lit/vB" : "sat/vB";
         feeRange.valueProperty().addListener((o, a, b) -> feeLabel.setText(String.format("%.2f " + rateUnit, feeRange.getFeeRate())));

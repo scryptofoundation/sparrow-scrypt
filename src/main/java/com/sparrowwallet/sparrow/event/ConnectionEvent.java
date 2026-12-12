@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.event;
 
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.protocol.BlockHeader;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.net.MempoolRateSize;
@@ -16,14 +17,15 @@ public class ConnectionEvent extends FeeRatesUpdatedEvent {
     private final Double minimumRelayFeeRate;
     private final Double previousMinimumRelayFeeRate;
 
-    public ConnectionEvent(List<String> serverVersion, String serverBanner, int blockHeight, BlockHeader blockHeader, Map<Integer, Double> targetBlockFeeRates, Set<MempoolRateSize> mempoolRateSizes, Double minimumRelayFeeRate) {
-        super(targetBlockFeeRates, mempoolRateSizes);
+    public ConnectionEvent(List<String> serverVersion, String serverBanner, int blockHeight, BlockHeader blockHeader, Map<Integer, Double> targetBlockFeeRates, Set<MempoolRateSize> mempoolRateSizes, Double minimumRelayFeeRate, Coin coin) {
+        super(targetBlockFeeRates, mempoolRateSizes, null, coin);
         this.serverVersion = serverVersion;
         this.serverBanner = serverBanner;
         this.blockHeight = blockHeight;
         this.blockHeader = blockHeader;
         this.minimumRelayFeeRate = minimumRelayFeeRate;
-        this.previousMinimumRelayFeeRate = AppServices.getMinimumRelayFeeRate();
+        //The rate this coin had before, not the one another coin's connection left behind
+        this.previousMinimumRelayFeeRate = coin == null ? AppServices.getMinimumRelayFeeRate() : AppServices.getMinimumRelayFeeRate(coin);
     }
 
     public List<String> getServerVersion() {

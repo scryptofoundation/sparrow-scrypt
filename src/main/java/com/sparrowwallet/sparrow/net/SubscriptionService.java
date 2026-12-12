@@ -4,6 +4,7 @@ import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcMethod;
 import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcOptional;
 import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcParam;
 import com.github.arteam.simplejsonrpc.core.annotation.JsonRpcService;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.NewBlockEvent;
 import com.sparrowwallet.sparrow.event.WalletNodeHistoryChangedEvent;
@@ -19,6 +20,18 @@ import java.util.Objects;
 public class SubscriptionService {
     private static final Logger log = LoggerFactory.getLogger(SubscriptionService.class);
 
+    //The coin of the connection whose notifications this service receives. Null until the transport is told which coin it was opened for,
+    //which is before it connects: a transport is only opened for a coin
+    private volatile Coin coin;
+
+    Coin getCoin() {
+        return coin;
+    }
+
+    void setCoin(Coin coin) {
+        this.coin = coin;
+    }
+
     @JsonRpcMethod("blockchain.headers.subscribe")
     public void newBlockHeaderTip(@JsonRpcParam("header") final BlockHeaderTip header) {
         String tipError = ElectrumServer.getAnnouncedTipValidationError(header);
@@ -29,7 +42,8 @@ public class SubscriptionService {
 
         ElectrumServer.updateTipReceived(header);
         ElectrumServer.updateRetrievedBlockHeaders(header.height, header.getBlockHeader());
-        Platform.runLater(() -> EventManager.get().post(new NewBlockEvent(header.height, header.getBlockHeader())));
+        Coin eventCoin = coin;
+        Platform.runLater(() -> EventManager.get().post(new NewBlockEvent(header.height, header.getBlockHeader(), eventCoin)));
     }
 
     @JsonRpcMethod("blockchain.scripthash.subscribe")
@@ -45,7 +59,8 @@ public class SubscriptionService {
             subscribedScriptHashes.put(scriptHash, status);
         }
 
-        Platform.runLater(() -> EventManager.get().post(new WalletNodeHistoryChangedEvent(scriptHash, status)));
+        Coin eventCoin = coin;
+        Platform.runLater(() -> EventManager.get().post(new WalletNodeHistoryChangedEvent(scriptHash, status, eventCoin)));
     }
 
     @JsonRpcMethod("blockchain.silentpayments.subscribe")

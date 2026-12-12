@@ -278,7 +278,8 @@ public class TransactionsController extends WalletFormController implements Init
      * from its first confirmation through to maturity, mirroring how the private side shows the outflow immediately.
      */
     private long getImmaturePegoutValue(Wallet wallet) {
-        Integer blockHeight = AppServices.getCurrentBlockHeight() != null ? AppServices.getCurrentBlockHeight() : wallet.getStoredBlockHeight();
+        Integer currentBlockHeight = AppServices.getCurrentBlockHeight(wallet.getCoin());
+        Integer blockHeight = currentBlockHeight != null ? currentBlockHeight : wallet.getStoredBlockHeight();
         if(blockHeight == null) {
             return 0L;
         }
@@ -567,6 +568,11 @@ public class TransactionsController extends WalletFormController implements Init
 
     @Subscribe
     private void connectionFailed(ConnectionFailedEvent event) {
+        //Only the failure of this wallet's own coin has stopped its load: the connections of the other coins are their own
+        if(event.getCoin() != null && event.getCoin() != walletForm.getWallet().getCoin()) {
+            return;
+        }
+
         walletHistoryStatus(new WalletHistoryStatusEvent(walletForm.getWallet(), false));
     }
 

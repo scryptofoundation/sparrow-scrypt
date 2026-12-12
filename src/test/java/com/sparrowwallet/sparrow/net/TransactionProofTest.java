@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.github.arteam.simplejsonrpc.client.Transport;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.net.HostAndPort;
@@ -74,6 +76,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Regtest is the network whose trivial target a synthetic chain can be mined against, and its empty checkpoints anchor the store at genesis, so every
  * height below is one the store itself serves.
  */
+@ExtendWith(TestCoinScope.class)
 public class TransactionProofTest {
     //The same extended key in each encoding, since the wallet only has to derive addresses to have script hashes
     private static final String TEST_TPUB = "tpubDCBWBScQPGv4Xk3JSbhw6wYYpayMjb2eAYyArpbSqQTbLDpphHGAetB6VQgVeftLML8vDSUEWcC2xDi3qJJ3YCDChJDvqVzpgoYSuT52MhJ";
@@ -123,19 +126,19 @@ public class TransactionProofTest {
             }
         }
 
-        ElectrumServer.headerStore = null;
-        ElectrumServer.lastReorgForkHeight = Integer.MAX_VALUE;
-        ElectrumServer.verifiedHistoricalHeaders.clear();
-        ElectrumServer.provenTransactionHeaders.clear();
+        TestConnection.get().headerStore = null;
+        TestConnection.get().lastReorgForkHeight = Integer.MAX_VALUE;
+        TestConnection.get().verifiedHistoricalHeaders.clear();
+        TestConnection.get().provenTransactionHeaders.clear();
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
+        previousServerCapability = TestConnection.get().serverCapability;
         previousProofAttempts = ElectrumServer.proofAttempts;
         previousProofRetryDelayMillis = ElectrumServer.proofRetryDelayMillis;
-        ElectrumServer.transport = new UnusedTransport();
-        ElectrumServer.serverCapability = new ServerCapability(false, false, false);
+        TestConnection.get().transport = new UnusedTransport();
+        TestConnection.get().serverCapability = new ServerCapability(false, false, false);
         ElectrumServer.proofRetryDelayMillis = 0;       //the retry budget is what is under test, not how long it takes to spend
         listener = new ProofListener();
         EventManager.get().register(listener);
@@ -144,26 +147,26 @@ public class TransactionProofTest {
         blockTransactions = List.of(transaction(0), transaction(1), transaction(2), transaction(3));
         chain = mineChain(Network.REGTEST.getGenesisHeader(), CHAIN_LENGTH, merkleRoot(txids(blockTransactions)));
         server = new FakeProofServer(chain);
-        ElectrumServer.electrumServerRpc = server;
+        TestConnection.get().electrumServerRpc = server;
         seedStore(chain, CHAIN_LENGTH - 1);     //one height short of the chain, so a proof above the store tip has somewhere to fail
     }
 
     @AfterEach
     public void tearDown() {
         EventManager.get().unregister(listener);
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().serverCapability = previousServerCapability;
         ElectrumServer.proofAttempts = previousProofAttempts;
         ElectrumServer.proofRetryDelayMillis = previousProofRetryDelayMillis;
-        ElectrumServer.headerStore = null;
-        ElectrumServer.lastReorgForkHeight = Integer.MAX_VALUE;
-        ElectrumServer.verifiedHistoricalHeaders.clear();
-        ElectrumServer.provenTransactionHeaders.clear();
+        TestConnection.get().headerStore = null;
+        TestConnection.get().lastReorgForkHeight = Integer.MAX_VALUE;
+        TestConnection.get().verifiedHistoricalHeaders.clear();
+        TestConnection.get().provenTransactionHeaders.clear();
         //Every wallet here derives from the same key, so one test's cached script hash state is the next one's, and the caches are keyed by script hash
         ElectrumServer.clearPreviousServerState();
         ElectrumServer.getSubscribedScriptHashes().clear();
-        ElectrumServer.confirmingRecent.clear();
+        TestConnection.get().confirmingRecent.clear();
         AppServices.setAnnouncedTip(null);
         Network.set(null);
     }
@@ -347,7 +350,7 @@ public class TransactionProofTest {
         BlockHeader proven = chain.get(PROVEN_HEIGHT - 1);
         BlockTransaction held = new BlockTransaction(transaction.getTxId(), PROVEN_HEIGHT, proven.getTimeAsDate(), 0L, transaction, proven.getHash());
         assertSame(held, ElectrumServer.getProvenTransaction(held));
-        ElectrumServer.lastReorgForkHeight = PROVEN_HEIGHT - 1;
+        TestConnection.get().lastReorgForkHeight = PROVEN_HEIGHT - 1;
         assertSame(held, ElectrumServer.getProvenTransaction(held));
 
         List<BlockHeader> replacement = reorganiseStoreAbove(PROVEN_HEIGHT - 1);
@@ -357,7 +360,7 @@ public class TransactionProofTest {
         assertEquals(PROVEN_HEIGHT, shown.getHeight());
         assertNull(shown.getDate());
 
-        ElectrumServer.provenTransactionHeaders.put(transaction.getTxId() + ":" + PROVEN_HEIGHT, replacement.getFirst());
+        TestConnection.get().provenTransactionHeaders.put(transaction.getTxId() + ":" + PROVEN_HEIGHT, replacement.getFirst());
         assertEquals(replacement.getFirst().getHash(), ElectrumServer.getProvenTransaction(held).getBlockHash());
     }
 
@@ -390,7 +393,7 @@ public class TransactionProofTest {
 
         assertNull(new ElectrumServer().getProvenHeader(transaction.getTxId(), PROVEN_HEIGHT));
 
-        assertFalse(ElectrumServer.serverCapability.supportsMerkleProofs());
+        assertFalse(TestConnection.get().serverCapability.supportsMerkleProofs());
         assertFalse(ElectrumServer.isVerifyingTransactions());
         assertTrue(listener.isEmpty());
     }
@@ -709,7 +712,7 @@ public class TransactionProofTest {
         Wallet wallet = testWallet();
         Transaction transaction = blockTransactions.getFirst();
         server.setProofFailure(new ElectrumServerRpcException("Connection closed"));
-        ElectrumServer.transport = new UnusedTransport(false);
+        TestConnection.get().transport = new UnusedTransport(false);
         Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap = references(wallet, reference(transaction, PROVEN_HEIGHT));
 
         ElectrumServer electrumServer = new ElectrumServer();
@@ -809,7 +812,7 @@ public class TransactionProofTest {
         new ElectrumServer().getReferencedTransactions(wallet, nodeTransactionMap);
         assertEquals(0, server.getProofRequests());
 
-        ElectrumServer.lastReorgForkHeight = PROVEN_HEIGHT - 1;
+        TestConnection.get().lastReorgForkHeight = PROVEN_HEIGHT - 1;
         new ElectrumServer().getReferencedTransactions(wallet, nodeTransactionMap);
 
         assertEquals(1, server.getProofRequests());
@@ -1080,8 +1083,8 @@ public class TransactionProofTest {
 
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
 
-        assertNull(ElectrumServer.retrievedScriptHashes.get(scriptHash), "the status must not be restored over an invalidation this pass caused");
-        assertTrue(ElectrumServer.reorgInvalidatedScriptHashes.contains(scriptHash), "the invalidation must survive for the refresh the reorg triggers");
+        assertNull(TestConnection.get().retrievedScriptHashes.get(scriptHash), "the status must not be restored over an invalidation this pass caused");
+        assertTrue(TestConnection.get().reorgInvalidatedScriptHashes.contains(scriptHash), "the invalidation must survive for the refresh the reorg triggers");
     }
 
     /**
@@ -1098,8 +1101,8 @@ public class TransactionProofTest {
 
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
 
-        assertNotNull(ElectrumServer.retrievedScriptHashes.get(scriptHash), "a pass acting on the invalidation records what it fetched");
-        assertFalse(ElectrumServer.reorgInvalidatedScriptHashes.contains(scriptHash), "and the exemption lasts for exactly that one fetch");
+        assertNotNull(TestConnection.get().retrievedScriptHashes.get(scriptHash), "a pass acting on the invalidation records what it fetched");
+        assertFalse(TestConnection.get().reorgInvalidatedScriptHashes.contains(scriptHash), "and the exemption lasts for exactly that one fetch");
     }
 
     /**
@@ -1116,8 +1119,8 @@ public class TransactionProofTest {
 
         assertTrue(reorganisingBeforeOutputs().fetchAndCalculateHistory(wallet, null, null));
 
-        assertNull(ElectrumServer.retrievedScriptHashes.get(scriptHash), "the node must be fetched again");
-        assertTrue(ElectrumServer.reorgInvalidatedScriptHashes.contains(scriptHash));
+        assertNull(TestConnection.get().retrievedScriptHashes.get(scriptHash), "the node must be fetched again");
+        assertTrue(TestConnection.get().reorgInvalidatedScriptHashes.contains(scriptHash));
         assertEquals(1, listener.getRefreshRequests());
 
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
@@ -1141,8 +1144,8 @@ public class TransactionProofTest {
 
         assertEquals(1, node.getTransactionOutputs().size());
         assertEquals(payment.getTxId(), node.getTransactionOutputs().iterator().next().getHash());
-        assertNull(ElectrumServer.retrievedScriptHashes.get(scriptHash));
-        assertTrue(ElectrumServer.reorgInvalidatedScriptHashes.contains(scriptHash));
+        assertNull(TestConnection.get().retrievedScriptHashes.get(scriptHash));
+        assertTrue(TestConnection.get().reorgInvalidatedScriptHashes.contains(scriptHash));
         assertEquals(1, listener.getRefreshRequests());
 
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
@@ -1165,7 +1168,7 @@ public class TransactionProofTest {
         ElectrumServer.getHeaderStore().truncate(0);
         seedStore(chain, CHAIN_LENGTH - 1);
         server = new FakeProofServer(chain);
-        ElectrumServer.electrumServerRpc = server;
+        TestConnection.get().electrumServerRpc = server;
         server.serveTransaction(payment);
         server.serveProof(payment, PROVEN_HEIGHT, 0);
         ScriptHashTx confirmed = new ScriptHashTx(PROVEN_HEIGHT, payment.getTxId().toString(), null);
@@ -1188,8 +1191,8 @@ public class TransactionProofTest {
                 } catch(Exception e) {
                     throw new IllegalStateException(e);
                 }
-                ElectrumServer.lastReorgForkHeight = PROVEN_HEIGHT - 1;
-                ElectrumServer.reorgCount++;
+                TestConnection.get().lastReorgForkHeight = PROVEN_HEIGHT - 1;
+                TestConnection.get().reorgCount++;
                 assertFalse(ElectrumServer.invalidateScriptHashesForReorg(calculatingWallet, PROVEN_HEIGHT - 1), "the wallet holds nothing above the fork yet");
                 super.calculateNodeHistory(calculatingWallet, nodeTransactionMap);
             }
@@ -1216,7 +1219,7 @@ public class TransactionProofTest {
         assertTrue(server.getProofRequests() > 0);
         assertEquals(0, wallet.getWalletTransaction(transaction.getTxId()).getHeight());
         assertEquals(0, node.getTransactionOutputs().iterator().next().getHeight());
-        assertFalse(ElectrumServer.reorgInvalidatedScriptHashes.contains(ElectrumServer.getScriptHash(node)), "the fetch that acted on the invalidation clears it");
+        assertFalse(TestConnection.get().reorgInvalidatedScriptHashes.contains(ElectrumServer.getScriptHash(node)), "the fetch that acted on the invalidation clears it");
     }
 
     /**
@@ -1235,7 +1238,7 @@ public class TransactionProofTest {
 
         assertTrue(server.getProofRequests() > 0);
         assertEquals(0, wallet.getWalletTransaction(transaction.getTxId()).getHeight());
-        assertFalse(ElectrumServer.reorgInvalidatedScriptHashes.contains(ElectrumServer.getScriptHash(nodes.get(0))));
+        assertFalse(TestConnection.get().reorgInvalidatedScriptHashes.contains(ElectrumServer.getScriptHash(nodes.get(0))));
     }
 
     /**
@@ -1279,7 +1282,7 @@ public class TransactionProofTest {
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
 
         assertEquals(0, server.getProofRequests());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertEquals(PROVEN_HEIGHT, wallet.getWalletTransaction(transaction.getTxId()).getHeight());
         assertEquals(PROVEN_HEIGHT, node.getTransactionOutputs().iterator().next().getHeight());
         assertEquals(0, listener.getRefreshRequests());
@@ -1300,7 +1303,7 @@ public class TransactionProofTest {
         new ElectrumServer().fetchAndCalculateHistory(wallet, null, null);
 
         assertEquals(0, server.getProofRequests());
-        assertEquals(Integer.MAX_VALUE, ElectrumServer.lastReorgForkHeight);
+        assertEquals(Integer.MAX_VALUE, TestConnection.get().lastReorgForkHeight);
         assertEquals(PROVEN_HEIGHT, wallet.getWalletTransaction(transaction.getTxId()).getHeight());
     }
 
@@ -1346,7 +1349,7 @@ public class TransactionProofTest {
             String scriptHash = ElectrumServer.getScriptHash(node);
             server.serveScriptHashStatus(scriptHash, confirmedStatus);
             //The put after a demotion runs unchanged, so the demoted node's retrieved status is the server's like any other
-            ElectrumServer.retrievedScriptHashes.put(scriptHash, confirmedStatus);
+            TestConnection.get().retrievedScriptHashes.put(scriptHash, confirmedStatus);
         }
 
         Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap = new LinkedHashMap<>();
@@ -1487,16 +1490,16 @@ public class TransactionProofTest {
         AppServices.setAnnouncedTip(new ChainTip(PROVEN_HEIGHT, chain.get(PROVEN_HEIGHT)));
 
         String scriptHash = "aa".repeat(32);
-        ElectrumServer.confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
+        TestConnection.get().confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
 
         String confirmedStatus = ElectrumServer.getScriptHashStatus(List.of(new ScriptHashTx(PROVEN_HEIGHT, transaction.getTxId().toString(), RECENT_FEE)));
-        BlockTransactionHash reference = ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, confirmedStatus));
+        BlockTransactionHash reference = ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, confirmedStatus, com.sparrowwallet.drongo.Coin.LITECOIN));
 
         assertNotNull(reference);
         assertEquals(transaction.getTxId(), reference.getHash());
         assertEquals(PROVEN_HEIGHT, reference.getHeight());
         //Consumed, so a further notification on the same script hash does not ask a second time
-        assertFalse(ElectrumServer.confirmingRecent.containsKey(scriptHash));
+        assertFalse(TestConnection.get().confirmingRecent.containsKey(scriptHash));
     }
 
     /**
@@ -1509,14 +1512,14 @@ public class TransactionProofTest {
         AppServices.setAnnouncedTip(new ChainTip(PROVEN_HEIGHT, chain.get(PROVEN_HEIGHT)));
 
         String scriptHash = "bb".repeat(32);
-        ElectrumServer.confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
+        TestConnection.get().confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
 
         //The status the script hash carries while its transaction is still in the mempool
         String unconfirmedStatus = ElectrumServer.getScriptHashStatus(List.of(new ScriptHashTx(0, transaction.getTxId().toString(), RECENT_FEE)));
-        assertNull(ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, unconfirmedStatus)));
+        assertNull(ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, unconfirmedStatus, com.sparrowwallet.drongo.Coin.LITECOIN)));
 
         //Left in place, so the notification for its confirmation is still matched
-        assertTrue(ElectrumServer.confirmingRecent.containsKey(scriptHash));
+        assertTrue(TestConnection.get().confirmingRecent.containsKey(scriptHash));
     }
 
     /**
@@ -1529,14 +1532,14 @@ public class TransactionProofTest {
         AppServices.setAnnouncedTip(new ChainTip(PROVEN_HEIGHT, chain.get(PROVEN_HEIGHT)));
 
         String scriptHash = "cc".repeat(32);
-        ElectrumServer.confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
+        TestConnection.get().confirmingRecent.put(scriptHash, new BlockTransaction(transaction.getTxId(), 0, null, RECENT_FEE, transaction));
         String confirmedStatus = ElectrumServer.getScriptHashStatus(List.of(new ScriptHashTx(PROVEN_HEIGHT, transaction.getTxId().toString(), RECENT_FEE)));
 
-        ElectrumServer.serverCapability.withMerkleProofs(false);
+        TestConnection.get().serverCapability.withMerkleProofs(false);
         assertFalse(ElectrumServer.isVerifyingTransactions());
-        assertNull(ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, confirmedStatus)));
+        assertNull(ElectrumServer.ConnectionService.getProofReference(new WalletNodeHistoryChangedEvent(scriptHash, confirmedStatus, com.sparrowwallet.drongo.Coin.LITECOIN)));
         //Left in place rather than consumed, so turning verification back on within the retention window still covers the block
-        assertTrue(ElectrumServer.confirmingRecent.containsKey(scriptHash));
+        assertTrue(TestConnection.get().confirmingRecent.containsKey(scriptHash));
     }
 
     private static Wallet testWallet() {
@@ -1585,7 +1588,7 @@ public class TransactionProofTest {
             int request = proofRequests.incrementAndGet();
             if(reorgWhileProving) {
                 reorgWhileProving = false;
-                ElectrumServer.reorgCount++;
+                TestConnection.get().reorgCount++;
             }
             proofRequestKeys.add(references.stream().map(FakeProofServer::key).collect(Collectors.toCollection(LinkedHashSet::new)));
             if(proofFailure != null && request > proofFailureAfter && request <= proofFailureUntil) {

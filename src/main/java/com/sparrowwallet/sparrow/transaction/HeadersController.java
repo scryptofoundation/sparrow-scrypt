@@ -1511,8 +1511,17 @@ public class HeadersController extends TransactionFormController implements Init
         }
     }
 
+    //The coin of the wallet this transaction is of, whose fee scale and relay floor it is judged by. A transaction opened outside any wallet is
+    //of the focused coin, as it was
+    private com.sparrowwallet.drongo.Coin getTransactionCoin() {
+        Wallet wallet = headersForm.getWallet();
+        com.sparrowwallet.drongo.Coin walletCoin = wallet == null ? null : wallet.getCoin();
+        return walletCoin == null ? com.sparrowwallet.drongo.Coin.get() : walletCoin;
+    }
+
     public void broadcastTransaction(ActionEvent event) {
         broadcastButton.setDisable(true);
+        com.sparrowwallet.drongo.Coin transactionCoin = getTransactionCoin();
         if(headersForm.getPsbt() != null) {
             if(!extractTransaction()) {
                 broadcastButton.setDisable(false);
@@ -1523,7 +1532,7 @@ public class HeadersController extends TransactionFormController implements Init
 
         if(fee.getValue() > 0) {
             double feeRateAmt = fee.getValue() / getVirtualSize();
-            if(feeRateAmt > AppServices.getLongFeeRatesRange().getLast() || (AppServices.getTargetBlockFeeRates() != null && feeRateAmt > AppServices.getDefaultFeeRate() * FEE_MULTIPLE_LIMIT)) {
+            if(feeRateAmt > AppServices.getLongFeeRatesRange(transactionCoin).getLast() || (AppServices.getTargetBlockFeeRates(transactionCoin) != null && feeRateAmt > AppServices.getDefaultFeeRate(transactionCoin) * FEE_MULTIPLE_LIMIT)) {
                 UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
                 Optional<ButtonType> optType = AppServices.showWarningDialog("Very high fee rate!",
                         "This transaction pays a very high fee rate of " + format.formatDecimalValue(feeRateAmt, 0) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB.\n\nBroadcast this transaction?", ButtonType.YES, ButtonType.NO);
@@ -1576,6 +1585,10 @@ public class HeadersController extends TransactionFormController implements Init
                     transactionMempoolService.cancel();
                 }
 
+                //The coin the service checks the mempool of, which is the only coin its script hashes say anything about. Null for a wallet
+                //with no coin of its own (a PSBT that names none, finalized with no wallet open): the focused coin is not a safe guess from
+                //a transaction tab, which does not move the focus, so the event then matches by script hash alone as before
+                com.sparrowwallet.drongo.Coin mempoolCoin = headersForm.getSigningWallet().coin();
                 transactionMempoolService = new ElectrumServer.TransactionMempoolService(headersForm.getSigningWallet(), headersForm.getTransaction().getTxId(), headersForm.getSigningWalletNodes());
                 transactionMempoolService.setDelay(Duration.seconds(3));
                 transactionMempoolService.setPeriod(Duration.seconds(10));
@@ -1583,7 +1596,7 @@ public class HeadersController extends TransactionFormController implements Init
                 transactionMempoolService.setOnSucceeded(mempoolWorkerStateEvent -> {
                     Set<String> scriptHashes = transactionMempoolService.getValue();
                     if(!scriptHashes.isEmpty()) {
-                        Platform.runLater(() -> EventManager.get().post(new WalletNodeHistoryChangedEvent(scriptHashes.iterator().next())));
+                        Platform.runLater(() -> EventManager.get().post(new WalletNodeHistoryChangedEvent(scriptHashes.iterator().next(), mempoolCoin)));
                     }
 
                     if(transactionMempoolService.getIterationCount() > 12 && !transactionMempoolService.isCancelled()) {
@@ -1637,11 +1650,12 @@ public class HeadersController extends TransactionFormController implements Init
 
             UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
             if(failMessage.startsWith("min relay fee not met")) {
-                if(AppServices.getServerMinimumRelayFeeRate() != null && !AppServices.getServerMinimumRelayFeeRate().equals(AppServices.getMinimumRelayFeeRate())) {
+                Double serverMinRelayFeeRate = AppServices.getServerMinimumRelayFeeRate(transactionCoin);
+                if(serverMinRelayFeeRate != null && !serverMinRelayFeeRate.equals(AppServices.getMinimumRelayFeeRate(transactionCoin))) {
                     AppServices.showErrorDialog("Error broadcasting transaction", "The fee rate for the signed transaction is below the minimum configured relay fee rate for the server of " +
-                            format.getCurrencyFormat().format(AppServices.getServerMinimumRelayFeeRate()) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB.");
+                            format.getCurrencyFormat().format(serverMinRelayFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB.");
                 } else {
-                    Double minRelayFeeRate = AppServices.getServerMinimumRelayFeeRate() != null ? AppServices.getServerMinimumRelayFeeRate() : AppServices.getMinimumRelayFeeRate();
+                    Double minRelayFeeRate = serverMinRelayFeeRate != null ? serverMinRelayFeeRate : AppServices.getMinimumRelayFeeRate(transactionCoin);
                     AppServices.showErrorDialog("Error broadcasting transaction", "The fee rate for the signed transaction is below the minimum " + format.getCurrencyFormat().format(minRelayFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB. " +
                             "This usually happens because a keystore has created a signature that is larger than necessary.\n\n" +
                             "You can solve this by recreating the transaction with a slightly increased fee rate.");
@@ -1667,7 +1681,7 @@ public class HeadersController extends TransactionFormController implements Init
                     long requiredFee = fee.getValue() - currentAdditionalFee + requiredAdditionalFee;
                     if(failMessage.contains("less fees than conflicting txs")) {
                         //Reported against the fees of the replaced transactions alone, which the replacement must also exceed by its own relay cost
-                        requiredFee = requiredAdditionalFee + (long)Math.ceil(getVirtualSize() * AppServices.getMinimumRelayFeeRate());
+                        requiredFee = requiredAdditionalFee + (long)Math.ceil(getVirtualSize() * AppServices.getMinimumRelayFeeRate(transactionCoin));
                     }
                     AppServices.showErrorDialog("Error broadcasting transaction", "The fee for the replacement transaction was insufficient. Increase the fee to at least " + requiredFee + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + " to try again.");
                 } else if(feeRateMatcher.matches()) {
@@ -2184,8 +2198,18 @@ public class HeadersController extends TransactionFormController implements Init
         }
     }
 
+    //Whether a connection event is about this transaction's chain. Several coins are connected at once, and the height of one chain says
+    //nothing of a transaction on another. An event that names no coin is taken to be, as every event was before they named one
+    private boolean isTransactionCoin(com.sparrowwallet.drongo.Coin eventCoin) {
+        return eventCoin == null || eventCoin == getTransactionCoin();
+    }
+
     @Subscribe
     public void newBlock(NewBlockEvent event) {
+        if(!isTransactionCoin(event.getCoin())) {
+            return;
+        }
+
         if(headersForm.getBlockTransaction() != null) {
             updateBlockchainForm(headersForm.getBlockTransaction(), event.getHeight());
         }
@@ -2228,6 +2252,10 @@ public class HeadersController extends TransactionFormController implements Init
 
     @Subscribe
     public void connection(ConnectionEvent event) {
+        if(!isTransactionCoin(event.getCoin())) {
+            return;
+        }
+
         broadcastProgressBar.setDisable(false);
         boolean serverReported = headersForm.getTransactionData().isServerReported(AppServices.get().getOpenWallets().keySet());
         if(headersForm.getBlockTransaction() != null && !serverReported) {
@@ -2243,6 +2271,10 @@ public class HeadersController extends TransactionFormController implements Init
 
     @Subscribe
     public void disconnection(DisconnectionEvent event) {
+        if(!isTransactionCoin(event.getCoin())) {
+            return;
+        }
+
         verificationRequestedPair = null;
         verificationUnprovenPair = null;
         broadcastProgressBar.setDisable(true);

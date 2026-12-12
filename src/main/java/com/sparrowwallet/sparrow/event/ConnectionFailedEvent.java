@@ -1,18 +1,26 @@
 package com.sparrowwallet.sparrow.event;
 
 import com.github.arteam.simplejsonrpc.client.exception.JsonRpcException;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.sparrow.net.AccessKeyException;
 import com.sparrowwallet.sparrow.net.TlsServerException;
 
 public class ConnectionFailedEvent {
     private final Throwable exception;
+    private final Coin coin;
 
-    public ConnectionFailedEvent(Throwable exception) {
+    public ConnectionFailedEvent(Throwable exception, Coin coin) {
         this.exception = exception;
+        this.coin = coin;
     }
 
     public Throwable getException() {
         return exception;
+    }
+
+    /** The coin whose connection failed. */
+    public Coin getCoin() {
+        return coin;
     }
 
     public String getMessage() {

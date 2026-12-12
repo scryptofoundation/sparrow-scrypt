@@ -53,7 +53,8 @@ public class PrivateKeySweepSigningTest {
      */
     @Test
     public void addressLookupCapturesTheTipWithItsCoin() {
-        ChainTip previousTip = AppServices.getAnnouncedTip();
+        //The tips are per coin: the one put back is Luckycoin's own, read here outside the scope
+        ChainTip previousTip = AppServices.getAnnouncedTip(Coin.LUCKYCOIN);
         Coin previous = Coin.beginScope(Coin.LUCKYCOIN);
         try {
             AppServices.setAnnouncedTip(new ChainTip(276400, null));
@@ -64,6 +65,32 @@ public class PrivateKeySweepSigningTest {
         } finally {
             AppServices.setAnnouncedTip(previousTip);
             Coin.endScope(previous);
+        }
+    }
+
+    /**
+     * The tip captured with the coin is that coin's own. With only Dogecoin's tip known, a lookup for Luckycoin has no tip, not Dogecoin's, whose
+     * height in the millions would sign a sweep on a Luckycoin test chain below 276500 by the chain id its nodes do not check yet
+     */
+    @Test
+    public void addressLookupTakesTheTipOfItsOwnCoin() {
+        ChainTip previousDogecoin = AppServices.getAnnouncedTip(Coin.DOGECOIN);
+        ChainTip previousLuckycoin = AppServices.getAnnouncedTip(Coin.LUCKYCOIN);
+        Coin previous = Coin.beginScope(Coin.LUCKYCOIN);
+        try {
+            AppServices.setAnnouncedTip(Coin.DOGECOIN, new ChainTip(5_900_000, null));
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, null);
+            ElectrumServer.AddressUtxosService unknownTip = new ElectrumServer.AddressUtxosService(ScriptType.P2PKH.getAddress(PolicyType.SINGLE_HD, KEY), null);
+            Assertions.assertEquals(Coin.LUCKYCOIN, unknownTip.getCoin());
+            Assertions.assertNull(unknownTip.getTipHeight());
+
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, new ChainTip(276400, null));
+            ElectrumServer.AddressUtxosService knownTip = new ElectrumServer.AddressUtxosService(ScriptType.P2PKH.getAddress(PolicyType.SINGLE_HD, KEY), null);
+            Assertions.assertEquals(276400, knownTip.getTipHeight());
+        } finally {
+            Coin.endScope(previous);
+            AppServices.setAnnouncedTip(Coin.DOGECOIN, previousDogecoin);
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, previousLuckycoin);
         }
     }
 

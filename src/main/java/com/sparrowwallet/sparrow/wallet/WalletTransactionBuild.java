@@ -47,7 +47,7 @@ final class WalletTransactionBuild {
                 //Creating RBF transaction - include additional UTXOs if available to pay desired fee
                 List<TxoFilter> filters = new ArrayList<>(params.txoFilters());
                 filters.add(presetUtxoSelector.asExcludeTxoFilter());
-                List<OutputGroup> outputGroups = wallet.getGroupedUtxos(filters, params.feeRate(), AppServices.getMinimumRelayFeeRate(), Config.get().isGroupByAddress())
+                List<OutputGroup> outputGroups = wallet.getGroupedUtxos(filters, params.feeRate(), AppServices.getMinimumRelayFeeRate(wallet.getCoin()), Config.get().isGroupByAddress())
                         .stream().filter(outputGroup -> outputGroup.getEffectiveValue() >= 0).collect(Collectors.toList());
                 Collections.shuffle(outputGroups, SECURE_RANDOM);
 

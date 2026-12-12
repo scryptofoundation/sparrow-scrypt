@@ -144,7 +144,7 @@ public class SparrowTerminal extends Application {
             EventManager.get().post(new OpenWalletsEvent(DEFAULT_WINDOW, walletTabDataList));
 
             if(wallet.isValid()) {
-                Platform.runLater(() -> walletForm.refreshHistory(AppServices.getCurrentBlockHeight()));
+                Platform.runLater(() -> walletForm.refreshHistory(AppServices.getCurrentBlockHeight(walletForm.getWallet().getCoin())));
             }
 
             Set<File> walletFiles = new LinkedHashSet<>();

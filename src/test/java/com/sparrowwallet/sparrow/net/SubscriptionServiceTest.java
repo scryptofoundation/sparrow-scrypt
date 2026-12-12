@@ -1,6 +1,8 @@
 package com.sparrowwallet.sparrow.net;
 
 import com.sparrowwallet.sparrow.SparrowWallet;
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+@ExtendWith(TestCoinScope.class)
 public class SubscriptionServiceTest {
     @TempDir
     private static Path tempHome;
@@ -38,7 +41,8 @@ public class SubscriptionServiceTest {
 
     @BeforeEach
     public void setUp() {
-        ElectrumServer.getSubscribedScriptHashes().clear();
+        //Statuses are kept on a registered connection: without one there is nothing to remember them
+        TestConnection.get().subscribedScriptHashes.clear();
     }
 
     @AfterEach

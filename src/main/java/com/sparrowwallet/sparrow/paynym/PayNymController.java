@@ -572,7 +572,7 @@ public class PayNymController {
         }
 
         double feeRate = walletTransaction.getFeeRate();
-        if(feeRate > AppServices.getLongFeeRatesRange().getLast()) {
+        if(feeRate > AppServices.getLongFeeRatesRange(masterWallet.getCoin()).getLast()) {
             UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
             Optional<ButtonType> optType = AppServices.showWarningDialog("Very high fee rate!",
                     "This transaction pays a very high fee rate of " + format.formatDecimalValue(feeRate, 0) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB.\n\nBroadcast this transaction?",
@@ -693,9 +693,9 @@ public class PayNymController {
         Payment payment = new Payment(externalPaymentCode.getNotificationAddress(), "Link " + payNym.nymName(), MINIMUM_P2PKH_OUTPUT_SATS, false);
         List<Payment> payments = List.of(payment);
         List<byte[]> opReturns = List.of(blindedPaymentCode);
-        Double feeRate = AppServices.getDefaultFeeRate();
-        Double minimumFeeRate = AppServices.getMinimumFeeRate();
-        Double minRelayFeeRate = AppServices.getMinimumRelayFeeRate();
+        Double feeRate = AppServices.getDefaultFeeRate(wallet.getCoin());
+        Double minimumFeeRate = AppServices.getMinimumFeeRate(wallet.getCoin());
+        Double minRelayFeeRate = AppServices.getMinimumRelayFeeRate(wallet.getCoin());
         boolean groupByAddress = Config.get().isGroupByAddress();
         boolean includeMempoolOutputs = Config.get().isIncludeMempoolOutputs();
 
@@ -704,7 +704,7 @@ public class PayNymController {
         List<TxoFilter> txoFilters = List.of(new SpentTxoFilter(), new FrozenTxoFilter(), new CoinbaseTxoFilter(wallet), new MwebPegoutTxoFilter(wallet));
 
         TransactionParameters params = new TransactionParameters(utxoSelectors, txoFilters, payments, opReturns, Collections.emptySet(),
-                feeRate, minimumFeeRate, minRelayFeeRate, null, AppServices.getCurrentBlockHeight(), groupByAddress, includeMempoolOutputs, true, new MwebFeeEstimator());
+                feeRate, minimumFeeRate, minRelayFeeRate, null, AppServices.getCurrentBlockHeight(wallet.getCoin()), groupByAddress, includeMempoolOutputs, true, new MwebFeeEstimator());
         return wallet.createWalletTransaction(params);
     }
 

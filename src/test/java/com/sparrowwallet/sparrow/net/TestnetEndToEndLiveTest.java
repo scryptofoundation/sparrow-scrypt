@@ -21,7 +21,6 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -294,9 +293,11 @@ public class TestnetEndToEndLiveTest {
     private static int connect(Coin coin, Backend backend, String server) throws Exception {
         ElectrumServer.closeActiveConnection();
         if(backend == Backend.ESPLORA) {
-            setStatic("electrumServerRpc", new EsploraServerRpc(server));
-            setStatic("esploraConnected", true);
-            setStatic("connectedCoin", coin);
+            //Esplora opens no transport, so its connection is registered here, as the connection service does
+            CoinConnection esplora = CoinConnections.open(coin);
+            esplora.electrumServerRpc = new EsploraServerRpc(server);
+            esplora.esploraConnected = true;
+            esplora.connectedCoin = coin;
             return new EsploraClient(server).getTipHeight();
         }
 
@@ -337,9 +338,11 @@ public class TestnetEndToEndLiveTest {
         }, "ElectrumServerReadThread");
         reader.setDaemon(true);
         reader.start();
-        setStatic("electrumServerRpc", new SimpleElectrumServerRpc());
+        //Registered by the connect above
+        CoinConnection connection = CoinConnections.get(coin);
+        connection.electrumServerRpc = new SimpleElectrumServerRpc();
         log(coin, "server version " + electrumServer.getServerVersion());
-        setStatic("connectedCoin", coin);
+        connection.connectedCoin = coin;
         return electrumServer.subscribeBlockHeaders().height;
     }
 
@@ -377,12 +380,6 @@ public class TestnetEndToEndLiveTest {
         Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap = electrumServer.getHistory(wallet);
         electrumServer.getReferencedTransactions(wallet, nodeTransactionMap);
         electrumServer.calculateNodeHistory(wallet, nodeTransactionMap);
-    }
-
-    private static void setStatic(String name, Object value) throws Exception {
-        Field field = ElectrumServer.class.getDeclaredField(name);
-        field.setAccessible(true);
-        field.set(null, value);
     }
 
     private static List<String> outputsOf(Transaction transaction) {

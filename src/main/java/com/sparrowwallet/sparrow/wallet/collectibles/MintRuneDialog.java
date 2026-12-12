@@ -32,7 +32,7 @@ public final class MintRuneDialog {
         Wallet funding = MintFlow.fundingWallet(walletForm.getWallet());
         if(MintFlow.needsPegOut(funding)) {
             TaprootWallets.ensure(walletForm, owner, taproot -> MintFlow.startFromMweb(owner, funding, taproot,
-                    MintFlow.pegOutForRuneMint(taproot, AppServices.getDefaultFeeRate()), "minting a rune"));
+                    MintFlow.pegOutForRuneMint(taproot, AppServices.getDefaultFeeRate(funding.getCoin())), "minting a rune"));
             return;
         }
         String url = CollectiblesManager.serverUrl(funding);
@@ -83,9 +83,9 @@ public final class MintRuneDialog {
                 throw new IllegalStateException("This wallet's outputs have not been checked for inscriptions yet, so no output can safely pay for the mint.");
             }
             Address destination = taproot.getFreshNode(KeyPurpose.RECEIVE).getAddress();
-            double feeRate = AppServices.getDefaultFeeRate();
+            double feeRate = AppServices.getDefaultFeeRate(funding.getCoin());
             WalletTransaction walletTransaction = CollectibleTransactions.mintRune(funding, rune.id(), destination,
-                    CollectibleSend.feeCandidates(funding, snapshot), feeRate, AppServices.getMinimumRelayFeeRate());
+                    CollectibleSend.feeCandidates(funding, snapshot), feeRate, AppServices.getMinimumRelayFeeRate(funding.getCoin()));
             String amount = new RuneBalance(rune.terms().amount(), rune.divisibility(), rune.symbol()).format();
             String text = "Mint " + amount + " " + rune.spacedName() + " (" + rune.remainingMints() + " of " + rune.terms().cap() + " mints left).\n\n"
                     + "To: " + destination + " in " + taproot.getFullDisplayName() + ", with " + CollectibleTransactions.POSTAGE + " litoshis of postage.\n"

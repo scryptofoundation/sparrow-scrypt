@@ -129,8 +129,8 @@ public final class MintInscriptionDialog {
         TextField contentType = new TextField(Inscription.TEXT);
         contentType.setPrefColumnCount(28);
         Label size = new Label();
-        FeeRangeSlider feeRange = new FeeRangeSlider();
-        feeRange.setFeeRate(AppServices.getDefaultFeeRate());
+        FeeRangeSlider feeRange = new FeeRangeSlider(coin);
+        feeRange.setFeeRate(AppServices.getDefaultFeeRate(coin));
         Label feeLabel = new Label(String.format("%.2f %s", feeRange.getFeeRate(), feeUnit(coin)));
         feeRange.valueProperty().addListener((o, a, b) -> feeLabel.setText(String.format("%.2f %s", feeRange.getFeeRate(), feeUnit(coin))));
         ToggleGroup signing = new ToggleGroup();

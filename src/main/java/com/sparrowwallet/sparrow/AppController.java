@@ -2328,7 +2328,7 @@ public class AppController implements Initializable {
             subTabs.getSelectionModel().select(subTab);
 
             if(wallet.isValid()) {
-                Platform.runLater(() -> walletForm.refreshHistory(AppServices.getCurrentBlockHeight()));
+                Platform.runLater(() -> walletForm.refreshHistory(AppServices.getCurrentBlockHeight(walletForm.getWallet().getCoin())));
             }
 
             return walletForm;
@@ -3565,6 +3565,10 @@ public class AppController implements Initializable {
         configureSwitchServer();
         setServerType(Config.get().getServerType());
         serverToggle.setDisable(!Config.get().hasServer());
+        //A coin that keeps its own connection is not reconnected on coming to the front, so no connection event follows to replace the
+        //height of the coin that was in front: the label and the tooltip are set to this coin's own connection and tip here
+        connectionLabelHeight = null;
+        setServerToggleTooltip(AppServices.getCurrentBlockHeight(event.getCoin()));
     }
 
     @Subscribe
@@ -3708,7 +3712,13 @@ public class AppController implements Initializable {
                 if(blockTransaction.getHeight() <= 0) {
                     text = "New mempool transaction: ";
                 } else {
-                    int confirmations = blockTransaction.getConfirmations(getCurrentBlockHeight());
+                    //Counted against the tip of the wallet's own chain. Where that is not known, nor a height stored, the transaction is
+                    //still a confirmed one, and is said to be without a count
+                    Integer tipHeight = getCurrentBlockHeight(event.getWallet().getCoin());
+                    if(tipHeight == null) {
+                        tipHeight = event.getWallet().getStoredBlockHeight();
+                    }
+                    int confirmations = tipHeight == null ? Integer.MAX_VALUE : blockTransaction.getConfirmations(tipHeight);
                     if(confirmations == 1) {
                         text = "First transaction confirmation: ";
                     } else if(confirmations <= BlockTransactionHash.BLOCKS_TO_CONFIRM) {
@@ -3883,11 +3893,17 @@ public class AppController implements Initializable {
         //hostile instance can invent a payment or hide one. The Electrum protocol offers
         //blockchain.transaction.get_merkle and can be verified. Which of the two this is must be visible
         //rather than implied by the URL, since it is the whole basis for trusting what the wallet shows.
-        String status = "Connected to " + Config.get().getServerDisplayName()
-                + (com.sparrowwallet.sparrow.net.ElectrumServer.isPollingBackend() ? " (unverified - no merkle proofs)" : "")
+        //Both are asked of the coin the connection was made for, so that the server named is the one the warning is about
+        com.sparrowwallet.drongo.Coin connectionCoin = event.getCoin();
+        boolean polling = connectionCoin == null ? com.sparrowwallet.sparrow.net.ElectrumServer.isPollingBackend() : com.sparrowwallet.sparrow.net.ElectrumServer.isPollingBackend(connectionCoin);
+        String status = "Connected to " + AppServices.getServerDisplayName(connectionCoin)
+                + (polling ? " (unverified - no merkle proofs)" : "")
                 + " at height " + event.getBlockHeight();
         statusUpdated(new StatusEvent(status));
-        setServerToggleTooltip(event.getBlockHeight());
+        //The tooltip and the label show the coin in front: the height of another coin's chain is not put beside this one's server
+        if(isFocusedCoin(connectionCoin)) {
+            setServerToggleTooltip(event.getBlockHeight());
+        }
         serverToggleStopAnimation();
         setTorIcon();
         configureSwitchServer();
@@ -3902,11 +3918,20 @@ public class AppController implements Initializable {
         if(statusTimeline == null || statusTimeline.getStatus() != Animation.Status.RUNNING) {
             statusBar.setProgress(0);
         }
+        //Only the wallets of the coin whose connection closed have stopped loading: the others load over connections that are still open
         for(Wallet wallet : getOpenWallets().keySet()) {
-            tabLabelStopAnimation(wallet);
+            if(event.getCoin() == null || wallet.getCoin() == event.getCoin()) {
+                tabLabelStopAnimation(wallet);
+            }
         }
         serverToggleStopAnimation();
         updateConnectionLabel(null);
+    }
+
+    //Whether a connection event is about the coin in front, which is the one the toggle, its tooltip and the connection label show. An event
+    //that names no coin is taken to be, as every event was before they named one
+    private static boolean isFocusedCoin(com.sparrowwallet.drongo.Coin eventCoin) {
+        return eventCoin == null || eventCoin == com.sparrowwallet.drongo.Coin.getGlobal();
     }
 
     @Subscribe
@@ -3946,7 +3971,8 @@ public class AppController implements Initializable {
 
     @Subscribe
     public void walletHistoryStarted(WalletHistoryStartedEvent event) {
-        if(AppServices.isConnected() && getOpenWallets().containsKey(event.getWallet())) {
+        //A load is only started over the connection of the wallet's own coin
+        if(AppServices.isConnected(event.getWallet().getCoin()) && getOpenWallets().containsKey(event.getWallet())) {
             if(event.getWalletNodes() == null && !event.getWallet().hasTransactions()) {
                 statusUpdated(new StatusEvent(LOADING_TRANSACTIONS_MESSAGE, 120));
                 if(statusTimeline == null || statusTimeline.getStatus() != Animation.Status.RUNNING) {
@@ -3980,8 +4006,10 @@ public class AppController implements Initializable {
         walletHistoryFinished(new WalletHistoryFinishedEvent(event.getWallet()));
         tabs.getTabs().stream().filter(tab -> tab.getUserData() instanceof WalletTabData && ((WalletTabData) tab.getUserData()).getWallet() == event.getWallet()).forEach(this::tabLabelAddFailure);
         if(getOpenWallets().containsKey(event.getWallet())) {
-            if(AppServices.isConnected()) {
-                statusUpdated(new StatusEvent("Error retrieving wallet history" + (Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER ? ", " + TRYING_ANOTHER_SERVER_MESSAGE : "")));
+            //The server that failed the load is the wallet's own coin's, which is the one another is tried for
+            com.sparrowwallet.drongo.Coin failedCoin = event.getCoin() == null ? event.getWallet().getCoin() : event.getCoin();
+            if(AppServices.isConnected(failedCoin)) {
+                statusUpdated(new StatusEvent("Error retrieving wallet history" + (AppServices.getServerType(failedCoin) == ServerType.PUBLIC_ELECTRUM_SERVER ? ", " + TRYING_ANOTHER_SERVER_MESSAGE : "")));
             }
         }
     }
@@ -4103,7 +4131,10 @@ public class AppController implements Initializable {
 
     @Subscribe
     public void newBlock(NewBlockEvent event) {
-        setServerToggleTooltip(event.getHeight());
+        //Several chains announce blocks now, and the height shown is that of the coin in front
+        if(isFocusedCoin(event.getCoin())) {
+            setServerToggleTooltip(event.getHeight());
+        }
     }
 
     @Subscribe

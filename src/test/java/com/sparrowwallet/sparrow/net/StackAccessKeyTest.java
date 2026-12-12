@@ -211,10 +211,10 @@ public class StackAccessKeyTest {
         //As getServerVersion throws it: the library wraps the transport's IOException, the RPC class wraps that
         Throwable fromRpc = new ElectrumServerRpcException("Error getting server version",
                 new IllegalStateException("I/O error during a request processing", new AccessKeyException(AccessKeyException.NEEDS_KEY)));
-        assertEquals("This server needs an access key.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(fromRpc).getMessage());
+        assertEquals("This server needs an access key.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(fromRpc, com.sparrowwallet.drongo.Coin.LITECOIN).getMessage());
         //As connect() throws it when the key is refused
         Throwable fromConnect = new ServerException(AccessKeyException.NOT_ACCEPTED, new AccessKeyException(AccessKeyException.NOT_ACCEPTED));
-        assertEquals("The access key was not accepted.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(fromConnect).getMessage());
+        assertEquals("The access key was not accepted.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(fromConnect, com.sparrowwallet.drongo.Coin.LITECOIN).getMessage());
     }
 
     private static java.security.KeyStore selfSignedKeys;
@@ -259,7 +259,7 @@ public class StackAccessKeyTest {
                 assertTrue(seen.isEmpty(), "nothing was written: " + seen);
                 //Said in the app's sentence, not as a TLS failure, which would offer to delete a saved certificate as changed
                 assertFalse(e instanceof TlsServerException);
-                assertEquals("An access key is only sent over a verified secure connection.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(e).getMessage());
+                assertEquals("An access key is only sent over a verified secure connection.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(e, com.sparrowwallet.drongo.Coin.LITECOIN).getMessage());
             } finally {
                 Config.get().setAccessKey("127.0.0.1", null);
             }
@@ -275,7 +275,7 @@ public class StackAccessKeyTest {
                 ServerException e = assertThrows(ServerException.class, () -> ElectrumServer.newTransport(ServerType.ELECTRUM_SERVER,
                         new com.sparrowwallet.sparrow.io.Server("tcp://127.0.0.1:" + serverSocket.getLocalPort()), null, null));
                 assertEquals("An access key is only sent over a verified secure connection.", e.getMessage());
-                assertEquals("An access key is only sent over a verified secure connection.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(e).getMessage());
+                assertEquals("An access key is only sent over a verified secure connection.", new com.sparrowwallet.sparrow.event.ConnectionFailedEvent(e, com.sparrowwallet.drongo.Coin.LITECOIN).getMessage());
                 assertThrows(java.net.SocketTimeoutException.class, serverSocket::accept, "nothing connected");
             } finally {
                 Config.get().setAccessKey("127.0.0.1", null);

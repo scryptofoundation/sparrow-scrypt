@@ -316,7 +316,10 @@ public class SimpleElectrumServerRpc implements ElectrumServerRpc {
                     VerboseTransaction verboseTransaction = new VerboseTransaction();
                     verboseTransaction.txid = id;
                     verboseTransaction.hex = rawTxHex;
-                    verboseTransaction.confirmations = (height <= 0 ? 0 : AppServices.getCurrentBlockHeight() - height + 1);
+                    //Counted against the tip of the chain this transport is connected to, not of whichever coin the thread resolves
+                    Integer tipHeight = transport instanceof TcpTransport tcpTransport && tcpTransport.getCoin() != null ?
+                            AppServices.getCurrentBlockHeight(tcpTransport.getCoin()) : AppServices.getCurrentBlockHeight();
+                    verboseTransaction.confirmations = (height <= 0 ? 0 : tipHeight - height + 1);
                     verboseTransaction.blockhash = Sha256Hash.ZERO_HASH.toString();
                     result.put(txid, verboseTransaction);
                 } catch(Exception ex) {

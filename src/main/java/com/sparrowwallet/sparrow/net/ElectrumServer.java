@@ -75,51 +75,6 @@ public class ElectrumServer {
 
     public static final BlockTransaction UNFETCHABLE_BLOCK_TRANSACTION = new BlockTransaction(Sha256Hash.ZERO_HASH, 0, null, null, null);
 
-    static CloseableTransport transport;
-
-    private static final Map<String, String> subscribedScriptHashes = Collections.synchronizedMap(new HashMap<>());
-
-    private static Server previousServer;
-
-    static final Map<String, String> retrievedScriptHashes = Collections.synchronizedMap(new HashMap<>());
-
-    private static final Map<Sha256Hash, BlockTransaction> retrievedTransactions = new ConcurrentHashMap<>();
-
-    static final Map<Integer, BlockHeader> retrievedBlockHeaders = new ConcurrentHashMap<>();
-
-    private static final Map<Sha256Hash, BlockTransaction> broadcastedTransactions = new ConcurrentHashMap<>();
-
-    private static final Set<String> sameHeightTxioScriptHashes = ConcurrentHashMap.newKeySet();
-
-    static final Set<String> reorgInvalidatedScriptHashes = ConcurrentHashMap.newKeySet();
-
-    static volatile HeaderStore headerStore;
-
-    //Not the ElectrumServer class monitor that getTransport() uses: a store load or re-walk would then block every transport acquisition for its duration
-    private static final Object headerStoreLock = new Object();
-
-    //Serialises fetch and append across the header sync service and the wallet history threads, which sync concurrently by design
-    private static final Object headerSyncLock = new Object();
-
-    //Session cache of headers below the last pin, verified by hash linkage to it and deliberately never persisted
-    static final Map<Integer, BlockHeader> verifiedHistoricalHeaders = new ConcurrentHashMap<>();
-
-    //Session cache of the transactions proven at a height, keyed by the pair proven. Kept across servers, since a proof reconstructs a header the
-    //compiled in checkpoints anchor rather than anything the server that supplied it vouches for, and dropped only where a reorg replaces the block
-    static final Map<String, BlockHeader> provenTransactionHeaders = new ConcurrentHashMap<>();
-
-    //Counts the rewinds of the header store, so that a proof can tell whether one happened while it was being obtained. Written under headerSyncLock
-    static volatile int reorgCount;
-
-    //The deepest fork point the store has been rewound to this session, or that a wallet loaded in it was found to hold a proof from above, at or above
-    //which a stored height may have been proven against an orphaned header. Written only under headerSyncLock, which is what makes the min atomic;
-    //volatile is for the readers that do not take it
-    static volatile int lastReorgForkHeight = Integer.MAX_VALUE;
-
-    private static final Map<Integer, WalletSyncLock> walletSyncLocks = Collections.synchronizedMap(new HashMap<>());
-
-    private static final Map<String, SilentPaymentsScanCache> spScanCaches = new ConcurrentHashMap<>();
-
     private static final int TAPROOT_ACTIVATION_HEIGHT = 709632;
 
     private static final int HEADERS_CHUNK_SIZE = HeaderChainState.RETARGET_INTERVAL;
@@ -135,72 +90,69 @@ public class ElectrumServer {
 
     private static final long TIP_WARNING_INTERVAL_MILLIS = 60 * 1000;
 
-    static volatile long lastTipReceivedAt;
-
-    private static volatile Sha256Hash lastTipHash;
-
-    private static volatile boolean staleTipWarned;
-
-    private static volatile boolean invalidTipWarned;
-
-    //Whether the connected server has announced a tip at or above the last pinned header, which the chain cannot then rewind below
-    static volatile boolean tipReachedCheckpoints;
-
-    private static volatile long lastTipWarningLoggedAt;
-
-    //A server refusing for capacity recovers within these attempts, one that cannot substantiate a height never does. Not final so tests need not wait
+    //A server refusing for capacity recovers within these attempts, one that cannot substantiate a height never does. Not final so tests need not wait.
+    //Static, as the retry policy is the same for every connection
     static int proofAttempts = 4;
 
     static long proofRetryDelayMillis = 2000;
 
-    //Filters the dialogs rather than the verification, so the passes that re-attempt a refused transaction do not raise it again
-    static final Set<String> proofWarnedPairs = ConcurrentHashMap.newKeySet();
-
-    //Tracked apart, since being proven wrong must still be raised where the pair was only refused on an earlier pass, while the reverse adds nothing
-    static final Set<String> proofsShownFalseWarnedPairs = ConcurrentHashMap.newKeySet();
-
-    private final static Map<String, Integer> subscribedRecent = new ConcurrentHashMap<>();
-
-    private final static Map<String, String> broadcastRecent = new ConcurrentHashMap<>();
-
-    final static Map<String, BlockTransaction> confirmingRecent = new ConcurrentHashMap<>();
-
     static final int RECENT_BROADCAST_MAX_DELAY_SECS = 600;
 
-    private static volatile RecentTransactions latestRecent;
-    //The coin whose connection fetched latestRecent
-    private static volatile com.sparrowwallet.drongo.Coin latestRecentCoin;
-
-    static ElectrumServerRpc electrumServerRpc = new SimpleElectrumServerRpc();
-
+    //The bridge to the user's own Core node and the address it listens on. Static and not part of a coin's connection: the app runs one bridge,
+    //for one node, and the connection service that starts it is the one that stops it
     private static Cormorant cormorant;
 
     private static Server coreElectrumServer;
 
-    static ServerCapability serverCapability;
+    //The coin that is connected to its own node, or null. Several connection services run at once, but the bridge and the address above are
+    //one each, so one coin at a time has them: a second coin set to its own node is refused, and never handed the bridge of the first
+    private static volatile com.sparrowwallet.drongo.Coin coreCoin;
 
-    //The coin whose configured server the current transport is connected to (the connection follows the
-    //focused wallet's coin). Wallet services compare against this so a wallet never syncs against another
-    //chain's server - P2PKH scriptPubKeys are byte-identical across the Scrypto chains, so without this a
-    //reused key could silently ingest wrong-chain history.
-    private static volatile com.sparrowwallet.drongo.Coin connectedCoin;
+    /** The bridge to the user's own node where that node is the given coin's, or null: a wallet of another chain is never imported into it */
+    private static Cormorant cormorantFor(com.sparrowwallet.drongo.Coin coin) {
+        Cormorant bridge = cormorant;
+        com.sparrowwallet.drongo.Coin bridgeCoin = coreCoin;
+        return bridge != null && (bridgeCoin == null || bridgeCoin == coin) ? bridge : null;
+    }
 
-    //Esplora is stateless HTTP with no persistent transport, so isConnected() cannot derive its answer
-    //from the transport - this tracks whether the Esplora backend answered its last connect/ping.
-    private static volatile boolean esploraConnected;
+    //Takes the connection to the user's own node for the given coin, and returns whether it could: not while another coin has it
+    private static synchronized boolean claimCore(com.sparrowwallet.drongo.Coin coin) {
+        if(!claimsCore(coreCoin, coin)) {
+            return false;
+        }
 
-    //Esplora's own proxied HTTP client, its proxy fixed at creation. Deliberately not the shared AppServices client,
-    //whose proxy other code can change or clear while Esplora is using it. Null when connecting directly.
-    private static HttpClientService esploraHttpClient;
+        coreCoin = coin;
+        return true;
+    }
 
-    private static synchronized void replaceEsploraHttpClient(HttpClientService replacement) {
-        if(esploraHttpClient != null && esploraHttpClient != replacement) {
-            HttpClientService previous = esploraHttpClient;
+    /** Whether a coin may take the connection to the user's own node: where no coin has it, or this coin has it already */
+    static boolean claimsCore(com.sparrowwallet.drongo.Coin holder, com.sparrowwallet.drongo.Coin coin) {
+        return holder == null || holder == coin;
+    }
+
+    private static synchronized void releaseCore(com.sparrowwallet.drongo.Coin coin) {
+        if(coreCoin == coin) {
+            coreCoin = null;
+        }
+    }
+
+    /**
+     * The connection state of the coin the calling thread acts for. Everything this class knows about a server is held there, per coin, and the
+     * static methods of this class are entry points that find it. Taken once at the start of anything that reads it more than once or hands
+     * work to another thread, since that thread may act for another coin.
+     */
+    static CoinConnection conn() {
+        return CoinConnections.current();
+    }
+
+    private static synchronized void replaceEsploraHttpClient(CoinConnection connection, HttpClientService replacement) {
+        if(connection.esploraHttpClient != null && connection.esploraHttpClient != replacement) {
+            HttpClientService previous = connection.esploraHttpClient;
             Thread stopper = new Thread(previous::stop, "EsploraHttpClientStop");
             stopper.setDaemon(true);
             stopper.start();
         }
-        esploraHttpClient = replacement;
+        connection.esploraHttpClient = replacement;
     }
 
     private static final Pattern RPC_WALLET_LOADING_PATTERN = Pattern.compile(".*\"(Wallet loading failed[:.][^\"]*)\".*");
@@ -226,19 +178,26 @@ public class ElectrumServer {
 
     private final Map<Sha256Hash, Transaction> spentTransactionsThisPass = new HashMap<>();
 
-    private static final Set<Sha256Hash> unsignedWarnedTxids = ConcurrentHashMap.newKeySet();
-
-    private static final Set<Sha256Hash> uncheckedWarnedTxids = ConcurrentHashMap.newKeySet();
-
     private static synchronized CloseableTransport getTransport() throws ServerException {
-        //The coin of the task asking: its scope, or the focused coin on the FX thread; null leaves the coin unchecked
-        com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.getScoped();
-        if(taskCoin == null && javafx.application.Platform.isFxApplicationThread()) {
-            taskCoin = com.sparrowwallet.drongo.Coin.getGlobal();
+        //The coin of the task asking: its scope, or the focused coin on the FX thread
+        com.sparrowwallet.drongo.Coin taskCoin = CoinConnections.currentCoin();
+        CoinConnection connection = CoinConnections.get(taskCoin);
+        if(connection == null) {
+            //No connection has been opened for this coin. Where a connection of another coin is open the task is told so, which is not a
+            //failure of any server: the task's own coin is simply not one of the connected ones
+            for(CoinConnection other : CoinConnections.all()) {
+                boolean live = other.electrumServerRpc instanceof EsploraServerRpc ? other.esploraConnected : other.transport != null;
+                Optional<String> problem = transportProblem(other.connectedCoin, taskCoin, live, null);
+                if(problem.isPresent()) {
+                    throw new OtherCoinConnectionException(problem.get());
+                }
+            }
+
+            throw new ServerException("Not connected to a server");
         }
 
-        if(electrumServerRpc instanceof EsploraServerRpc) {
-            Optional<String> problem = transportProblem(connectedCoin, taskCoin, esploraConnected, null);
+        if(connection.electrumServerRpc instanceof EsploraServerRpc) {
+            Optional<String> problem = transportProblem(connection.connectedCoin, taskCoin, connection.esploraConnected, null);
             if(problem.isPresent()) {
                 throw new OtherCoinConnectionException(problem.get());
             }
@@ -246,80 +205,101 @@ public class ElectrumServer {
             return null;
         }
 
-        if(transport != null) {
-            Optional<String> problem = transportProblem(connectedCoin, taskCoin, true, null);
+        if(connection.transport != null) {
+            Optional<String> problem = transportProblem(connection.connectedCoin, taskCoin, true, null);
             if(problem.isPresent()) {
                 throw new OtherCoinConnectionException(problem.get());
             }
         }
 
-        if(transport == null) {
+        if(connection.transport == null) {
             throw new ServerException("Not connected to a server");
         }
 
-        return transport;
+        return connection.transport;
     }
 
     //Only a connection creates the transport, from the settings of that moment, so that one created by a call made after a disconnection cannot be reused
     private static synchronized CloseableTransport getConnectionTransport() throws ServerException {
-        //The coin of the task connecting: its scope, or the focused coin on the FX thread; null leaves the coin unchecked
-        com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.getScoped();
-        if(taskCoin == null && javafx.application.Platform.isFxApplicationThread()) {
-            taskCoin = com.sparrowwallet.drongo.Coin.getGlobal();
+        //The coin of the task connecting: its scope, or the focused coin on the FX thread
+        com.sparrowwallet.drongo.Coin taskCoin = CoinConnections.currentCoin();
+        CoinConnection existing = CoinConnections.get(taskCoin);
+        if(existing != null && existing.transport != null) {
+            return existing.transport;
         }
 
-        if(transport == null) {
-            try {
-                Server electrumServer = null;
-                File electrumServerCert = null;
-                String proxyServer = null;
+        try {
+            Server electrumServer = null;
+            File electrumServerCert = null;
+            String proxyServer = null;
 
-                if(Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER) {
-                    electrumServer = Config.get().getPublicElectrumServer();
-                    proxyServer = Config.get().getProxyServer();
-                } else if(Config.get().getServerType() == ServerType.BITCOIN_CORE) {
-                    if(coreElectrumServer == null) {
-                        throw new ServerConfigException("Could not connect to Litecoin Core RPC");
-                    }
-                    electrumServer = coreElectrumServer;
-                    if(previousServer != null && previousServer.getUrl().contains(CORE_ELECTRUM_HOST)) {
-                        previousServer = coreElectrumServer;
-                    }
-                } else if(Config.get().getServerType() == ServerType.ELECTRUM_SERVER) {
-                    electrumServer = Config.get().getElectrumServer();
-                    electrumServerCert = Config.get().getElectrumServerCert();
-                    proxyServer = Config.get().getProxyServer();
+            if(Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER) {
+                electrumServer = Config.get().getPublicElectrumServer();
+                proxyServer = Config.get().getProxyServer();
+            } else if(Config.get().getServerType() == ServerType.BITCOIN_CORE) {
+                if(coreElectrumServer == null) {
+                    throw new ServerConfigException("Could not connect to Litecoin Core RPC");
                 }
-
-                if(electrumServer == null) {
-                    throw new ServerConfigException("Electrum server URL not specified");
-                }
-
-                if(electrumServerCert != null && !electrumServerCert.exists()) {
-                    throw new ServerConfigException("Electrum server certificate file not found");
-                }
-
-                //Not a ServerConfigException: the settings are fine, this task just ran without its coin's connection
-                Optional<String> problem = transportProblem(connectedCoin, taskCoin, false, electrumServer);
-                if(problem.isPresent()) {
-                    throw new OtherCoinConnectionException(problem.get());
-                }
-
-                //If changing server, don't rely on previous transaction history
-                if(previousServer != null && !electrumServer.equals(previousServer)) {
-                    clearPreviousServerState();
-                }
-                previousServer = electrumServer;
-
-                transport = newTransport(Config.get().getServerType(), electrumServer, electrumServerCert, proxyServer);
-            } catch(ServerException e) {
-                throw e;
-            } catch (Exception e) {
-                throw new ServerConfigException(e);
+                electrumServer = coreElectrumServer;
+            } else if(Config.get().getServerType() == ServerType.ELECTRUM_SERVER) {
+                electrumServer = Config.get().getElectrumServer();
+                electrumServerCert = Config.get().getElectrumServerCert();
+                proxyServer = Config.get().getProxyServer();
             }
-        }
 
-        return transport;
+            if(electrumServer == null) {
+                throw new ServerConfigException("Electrum server URL not specified");
+            }
+
+            //A coin whose onion server could not be reached through the proxy is connected over the app's own Tor, which is what a transport
+            //made without a proxy uses for an onion address. Only this coin: the others keep the proxy
+            if(CoinConnections.isFallenBackToTor(taskCoin, proxyServer)) {
+                proxyServer = null;
+            }
+
+            if(electrumServerCert != null && !electrumServerCert.exists()) {
+                throw new ServerConfigException("Electrum server certificate file not found");
+            }
+
+            //Not a ServerConfigException: the settings are fine, this task just ran without its coin's connection
+            Optional<String> problem = transportProblem(existing == null ? null : existing.connectedCoin, taskCoin, false, electrumServer);
+            if(problem.isPresent()) {
+                throw new OtherCoinConnectionException(problem.get());
+            }
+
+            //Registered only now that the settings name a server to connect to, so that an attempt refused above leaves the state of the coin
+            //the connection last belonged to in place
+            CoinConnection connection = openConnection(taskCoin);
+            if(Config.get().getServerType() == ServerType.BITCOIN_CORE && connection.previousServer != null && connection.previousServer.getUrl().contains(CORE_ELECTRUM_HOST)) {
+                connection.previousServer = coreElectrumServer;
+            }
+
+            //If changing server, don't rely on previous transaction history
+            if(connection.previousServer != null && !electrumServer.equals(connection.previousServer)) {
+                clearPreviousServerState(connection);
+            }
+            connection.previousServer = electrumServer;
+
+            connection.transport = newTransport(Config.get().getServerType(), electrumServer, electrumServerCert, proxyServer);
+            //What the server pushes on this transport is posted under the coin it was opened for
+            if(connection.transport instanceof TcpTransport tcpTransport) {
+                tcpTransport.setCoin(taskCoin);
+            }
+
+            return connection.transport;
+        } catch(ServerException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ServerConfigException(e);
+        }
+    }
+
+    /**
+     * Registers the connection state of a coin whose connection is about to be made, and returns it. The connections of other coins are left
+     * as they are: each coin has its own, and it is the service that made a connection that closes it and has it forgotten.
+     */
+    private static synchronized CoinConnection openConnection(com.sparrowwallet.drongo.Coin coin) {
+        return CoinConnections.open(coin);
     }
 
     /**
@@ -398,15 +378,19 @@ public class ElectrumServer {
      * switch servers, so the new one is judged afresh. Verified headers are not forgotten, being claims about the chain rather than about the server.
      */
     static void clearPreviousServerState() {
-        retrievedScriptHashes.clear();
-        retrievedTransactions.clear();
-        retrievedBlockHeaders.clear();
-        reorgInvalidatedScriptHashes.clear();
-        proofWarnedPairs.clear();
-        proofsShownFalseWarnedPairs.clear();
-        unsignedWarnedTxids.clear();
-        uncheckedWarnedTxids.clear();
-        walletSyncLocks.values().forEach(syncLock -> {
+        clearPreviousServerState(conn());
+    }
+
+    static void clearPreviousServerState(CoinConnection connection) {
+        connection.retrievedScriptHashes.clear();
+        connection.retrievedTransactions.clear();
+        connection.retrievedBlockHeaders.clear();
+        connection.reorgInvalidatedScriptHashes.clear();
+        connection.proofWarnedPairs.clear();
+        connection.proofsShownFalseWarnedPairs.clear();
+        connection.unsignedWarnedTxids.clear();
+        connection.uncheckedWarnedTxids.clear();
+        connection.walletSyncLocks.values().forEach(syncLock -> {
             syncLock.scriptHashesInitialized = false;
             syncLock.storedProofsChecked = false;
         });
@@ -422,45 +406,56 @@ public class ElectrumServer {
         //costing a full sync cycle on a server that answers requests in turn, as electrs does
         CloseableTransport closeableTransport = getTransport();
         if(!(closeableTransport instanceof TcpTransport tcpTransport && tcpTransport.isRequestPending())) {
-            electrumServerRpc.ping(closeableTransport);
+            conn().electrumServerRpc.ping(closeableTransport);
         }
     }
 
     public List<String> getServerVersion() throws ServerException {
-        return electrumServerRpc.getServerVersion(getTransport(), "Sparrow-LTC", SUPPORTED_VERSIONS);
+        return conn().electrumServerRpc.getServerVersion(getTransport(), "Sparrow-LTC", SUPPORTED_VERSIONS);
     }
 
     public ServerFeatures getServerFeatures() throws ServerException {
-        return electrumServerRpc.getServerFeatures(getTransport());
+        return conn().electrumServerRpc.getServerFeatures(getTransport());
     }
 
     public String getServerBanner() throws ServerException {
-        return electrumServerRpc.getServerBanner(getTransport());
+        return conn().electrumServerRpc.getServerBanner(getTransport());
     }
 
     public BlockHeaderTip subscribeBlockHeaders() throws ServerException {
-        return electrumServerRpc.subscribeBlockHeaders(getTransport());
+        return conn().electrumServerRpc.subscribeBlockHeaders(getTransport());
     }
 
-    public static synchronized boolean isConnected() {
-        if(electrumServerRpc instanceof EsploraServerRpc) {
-            return esploraConnected;
+    /** Whether the connection of the coin the calling thread acts for is open */
+    public static boolean isConnected() {
+        return isConnected(conn());
+    }
+
+    private static synchronized boolean isConnected(CoinConnection connection) {
+        if(connection.electrumServerRpc instanceof EsploraServerRpc) {
+            return connection.esploraConnected;
         }
 
-        if(transport != null) {
-            TcpTransport tcpTransport = (TcpTransport)transport;
+        if(connection.transport != null) {
+            TcpTransport tcpTransport = (TcpTransport)connection.transport;
             return tcpTransport.isConnected();
         }
 
         return false;
     }
 
+    /** Whether the given coin's connection is open. Asked of that coin's connection, whatever coin the calling thread acts for */
     public static boolean isConnectedTo(com.sparrowwallet.drongo.Coin coin) {
-        return isConnected() && connectedCoin == coin;
+        CoinConnection connection = CoinConnections.get(coin);
+        return connection != null && isConnected(connection) && connection.connectedCoin == coin;
     }
 
+    /**
+     * The one coin that is connected, or null where none is or several are. For a caller that cannot name a coin. A caller that can asks
+     * isConnectedTo(coin), which is the question it has while several coins are connected.
+     */
     public static com.sparrowwallet.drongo.Coin getConnectedCoin() {
-        return connectedCoin;
+        return CoinConnections.getConnectedCoin();
     }
 
     /** Whether the given server is an Esplora REST endpoint (http/https URL) rather than an Electrum protocol server. */
@@ -471,7 +466,7 @@ public class ElectrumServer {
 
     /** The connected Electrum node's IP from the open socket, or null (not connected, Esplora, or no TCP socket). */
     public static String getConnectedNodeIp() {
-        CloseableTransport current = transport;
+        CloseableTransport current = conn().transport;
         return current instanceof TcpTransport tcpTransport ? tcpTransport.getRemoteIp() : null;
     }
 
@@ -483,29 +478,77 @@ public class ElectrumServer {
 
     /** True when the connected backend has no push notifications, so clients must poll (Esplora). */
     public static boolean isPollingBackend() {
-        return electrumServerRpc instanceof EsploraServerRpc;
+        return conn().electrumServerRpc instanceof EsploraServerRpc;
     }
 
+    /** Whether the given coin's connection is one that must be polled. Asked of that coin's connection, whatever coin the calling thread acts for */
+    public static boolean isPollingBackend(com.sparrowwallet.drongo.Coin coin) {
+        return CoinConnections.of(coin).electrumServerRpc instanceof EsploraServerRpc;
+    }
+
+    /**
+     * Whether the given coin's connection is to a web server that has said it limits requests. A wallet polls such a server of the addresses
+     * that can change and of a few of the others in turn, not of every address every time: see wallet/WebPollAddresses.
+     */
+    public static boolean isLimitedBackend(com.sparrowwallet.drongo.Coin coin) {
+        return CoinConnections.of(coin).electrumServerRpc instanceof EsploraServerRpc esploraRpc && esploraRpc.isLimited();
+    }
+
+    /**
+     * Closes the connection of every coin. A connection service closes only its own coin's: see closeConnection(coin).
+     */
     public static synchronized void closeActiveConnection() throws ServerException {
-        esploraConnected = false;
-        //No connection belongs to any coin until the next one is made (getTransport checks tasks against it)
-        connectedCoin = null;
+        for(CoinConnection connection : CoinConnections.all()) {
+            close(connection);
+        }
+    }
+
+    /**
+     * Closes the connection of the given coin and leaves every other coin's open. Asked by name and not of the caller's coin: it is called on
+     * the application thread, where the coin in front is usually another. What was learned from the coin's server is kept.
+     */
+    public static synchronized void closeConnection(com.sparrowwallet.drongo.Coin coin) throws ServerException {
+        CoinConnection connection = CoinConnections.get(coin);
+        if(connection != null) {
+            close(connection);
+        }
+    }
+
+    /**
+     * Closes the connection of the given coin and forgets what was learned from its server. For a coin that is no longer to be connected:
+     * its last wallet has closed, or it does not keep a connection of its own and has left the front.
+     */
+    public static synchronized void forgetConnection(com.sparrowwallet.drongo.Coin coin) {
+        try {
+            closeConnection(coin);
+        } catch(ServerException e) {
+            log.debug("Error closing the " + (coin == null ? "" : coin.getCapitalizedName() + " ") + "connection", e);
+        } finally {
+            CoinConnections.remove(coin);
+        }
+    }
+
+    //Closes what belongs to the socket and leaves the rest: what was learned from this coin's server is kept for a reconnection to it
+    private static synchronized void close(CoinConnection connection) throws ServerException {
+        connection.esploraConnected = false;
+        //The connection belongs to no coin until the next one is made (getTransport checks tasks against it)
+        connection.connectedCoin = null;
         //Drop an Esplora adapter with its connection. getTransport() returns no transport while the RPC is Esplora,
         //and ConnectionService only swaps in the Electrum RPC after connecting - so switching from an Esplora coin's
         //tab (Pepecoin, Junkcoin) to an Electrum coin's (Litecoin) failed with an NPE in connect().
-        if(electrumServerRpc instanceof EsploraServerRpc) {
-            electrumServerRpc = new SimpleElectrumServerRpc();
+        if(connection.electrumServerRpc instanceof EsploraServerRpc) {
+            connection.electrumServerRpc = new SimpleElectrumServerRpc();
         }
-        replaceEsploraHttpClient(null);
-        if(transport != null) {
-            cancelSilentPaymentScans();
-            spScanCaches.clear();
-            closeConnection(transport);
-            transport = null;
+        replaceEsploraHttpClient(connection, null);
+        if(connection.transport != null) {
+            cancelSilentPaymentScans(connection);
+            connection.spScanCaches.clear();
+            closeTransport(connection.transport);
+            connection.transport = null;
         }
     }
 
-    private static void closeConnection(Closeable closeableTransport) throws ServerException {
+    private static void closeTransport(Closeable closeableTransport) throws ServerException {
         try {
             closeableTransport.close();
         } catch (IOException e) {
@@ -514,13 +557,13 @@ public class ElectrumServer {
     }
 
     private static void addCalculatedScriptHashes(Wallet wallet) {
-        getCalculatedScriptHashes(wallet).forEach(retrievedScriptHashes::putIfAbsent);
+        getCalculatedScriptHashes(wallet).forEach(conn().retrievedScriptHashes::putIfAbsent);
     }
 
     private static void addCalculatedScriptHashes(WalletNode walletNode) {
         Map<String, String> calculatedScriptHashStatuses = new HashMap<>();
         addScriptHashStatus(calculatedScriptHashStatuses, walletNode);
-        calculatedScriptHashStatuses.forEach(retrievedScriptHashes::putIfAbsent);
+        calculatedScriptHashStatuses.forEach(conn().retrievedScriptHashes::putIfAbsent);
     }
 
     private static Map<String, String> getCalculatedScriptHashes(Wallet wallet) {
@@ -570,7 +613,7 @@ public class ElectrumServer {
 
             //We cannot further sort by order within a block, so sometimes multiple txos to an address will mean an incorrect status
             //Save a record of these to avoid triggering an AllHistoryChangedEvent based on potentially incorrect calculated statuses
-            sameHeightTxioScriptHashes.add(scriptHash);
+            conn().sameHeightTxioScriptHashes.add(scriptHash);
             return 0;
         });
 
@@ -591,17 +634,49 @@ public class ElectrumServer {
     }
 
     public static void clearRetrievedScriptHashes(Wallet wallet) {
-        wallet.getNode(KeyPurpose.RECEIVE).getChildren().stream().map(ElectrumServer::getScriptHash).forEach(ElectrumServer::clearRetrievedScriptHash);
-        wallet.getNode(KeyPurpose.CHANGE).getChildren().stream().map(ElectrumServer::getScriptHash).forEach(ElectrumServer::clearRetrievedScriptHash);
-        WalletSyncLock walletSyncLock = walletSyncLocks.computeIfAbsent(wallet.hashCode(), w -> new WalletSyncLock());
+        //The connection of the wallet's own coin, not of the caller's: this is called for a wallet from the application thread, where the caller's
+        //coin is that of the tab in front
+        CoinConnection connection = CoinConnections.of(wallet.getCoin());
+        wallet.getNode(KeyPurpose.RECEIVE).getChildren().stream().map(ElectrumServer::getScriptHash).forEach(scriptHash -> clearRetrievedScriptHash(connection, scriptHash));
+        wallet.getNode(KeyPurpose.CHANGE).getChildren().stream().map(ElectrumServer::getScriptHash).forEach(scriptHash -> clearRetrievedScriptHash(connection, scriptHash));
+        CoinConnection.WalletSyncLock walletSyncLock = connection.walletSyncLocks.computeIfAbsent(wallet.hashCode(), w -> new CoinConnection.WalletSyncLock());
         walletSyncLock.scriptHashesInitialized = false;
         walletSyncLock.storedProofsChecked = false;
         walletSyncLock.storedProofsFromHeight = null;
     }
 
+    /**
+     * Forgets what the server last said of each of the wallet's addresses, so that the next refresh of its history asks the server of every one
+     * of them again. This is for a wallet on a web (Esplora) server, which says nothing until it is asked: a server that pushes says when an
+     * address changes, and nothing needs forgetting for it.
+     * <p>
+     * Without this a refresh found every address already asked of this connection and asked the server nothing, so a payment received after the
+     * first load showed only once the connection was made again. What was retrieved for each address is kept, so only an address whose history
+     * has changed is fetched again.
+     */
+    public static void forgetSubscribedScriptHashes(Wallet wallet) {
+        List<WalletNode> nodes = new ArrayList<>(wallet.getNode(KeyPurpose.RECEIVE).getChildren());
+        nodes.addAll(wallet.getNode(KeyPurpose.CHANGE).getChildren());
+        forgetSubscribedScriptHashes(wallet, nodes);
+    }
+
+    /**
+     * As forgetSubscribedScriptHashes(wallet), for the given addresses of the wallet only: the next refresh asks the server of these and of
+     * no other. For a server that allows few requests, which is asked of the addresses that can change and of the others a few at a time.
+     */
+    public static void forgetSubscribedScriptHashes(Wallet wallet, Collection<WalletNode> nodes) {
+        //The connection of the wallet's own coin: the wallet form calls this on the application thread, whatever tab is in front
+        CoinConnection connection = CoinConnections.of(wallet.getCoin());
+        nodes.stream().map(ElectrumServer::getScriptHash).forEach(connection.subscribedScriptHashes::remove);
+    }
+
     private static void clearRetrievedScriptHash(String scriptHash) {
-        retrievedScriptHashes.remove(scriptHash);
-        sameHeightTxioScriptHashes.remove(scriptHash);
+        clearRetrievedScriptHash(conn(), scriptHash);
+    }
+
+    private static void clearRetrievedScriptHash(CoinConnection connection, String scriptHash) {
+        connection.retrievedScriptHashes.remove(scriptHash);
+        connection.sameHeightTxioScriptHashes.remove(scriptHash);
     }
 
     /**
@@ -613,23 +688,25 @@ public class ElectrumServer {
      * header that was discarded, so there is nothing for it to fetch again.
      */
     public static boolean invalidateScriptHashesForReorg(Wallet wallet, int forkHeight) {
-        boolean invalidated = invalidateWalletScriptHashesForReorg(wallet, forkHeight);
+        //The connection of the wallet's own coin: the wallet form calls this on the application thread, whatever tab is in front
+        CoinConnection connection = CoinConnections.of(wallet.getCoin());
+        boolean invalidated = invalidateWalletScriptHashesForReorg(connection, wallet, forkHeight);
         for(Wallet childWallet : new ArrayList<>(wallet.getChildWallets())) {
             if(childWallet.isNested()) {
-                invalidated |= invalidateWalletScriptHashesForReorg(childWallet, forkHeight);
+                invalidated |= invalidateWalletScriptHashesForReorg(connection, childWallet, forkHeight);
             }
         }
 
         return invalidated;
     }
 
-    private static boolean invalidateWalletScriptHashesForReorg(Wallet wallet, int forkHeight) {
+    private static boolean invalidateWalletScriptHashesForReorg(CoinConnection connection, Wallet wallet, int forkHeight) {
         boolean invalidated = false;
         for(Map.Entry<WalletNode, Set<BlockTransactionHashIndex>> entry : wallet.getWalletNodes().entrySet()) {
             if(entry.getValue().stream().anyMatch(txo -> txo.getHeight() > forkHeight || (txo.getSpentBy() != null && txo.getSpentBy().getHeight() > forkHeight))) {
                 String scriptHash = getScriptHash(entry.getKey());
-                clearRetrievedScriptHash(scriptHash);
-                reorgInvalidatedScriptHashes.add(scriptHash);
+                clearRetrievedScriptHash(connection, scriptHash);
+                connection.reorgInvalidatedScriptHashes.add(scriptHash);
                 invalidated = true;
             }
         }
@@ -642,7 +719,7 @@ public class ElectrumServer {
      * fetch of every node revisits those nodes and clears the exemption, so a refresh that would otherwise fetch a subset must be widened to one.
      */
     private static boolean hasReorgInvalidatedScriptHashes(Wallet wallet) {
-        if(reorgInvalidatedScriptHashes.isEmpty()) {
+        if(conn().reorgInvalidatedScriptHashes.isEmpty()) {
             return false;
         }
 
@@ -654,7 +731,7 @@ public class ElectrumServer {
             }
         }
 
-        return wallets.stream().flatMap(w -> w.getWalletNodes().keySet().stream()).map(ElectrumServer::getScriptHash).anyMatch(reorgInvalidatedScriptHashes::contains);
+        return wallets.stream().flatMap(w -> w.getWalletNodes().keySet().stream()).map(ElectrumServer::getScriptHash).anyMatch(conn().reorgInvalidatedScriptHashes::contains);
     }
 
     public boolean fetchAndCalculateHistory(Wallet mainWallet, List<Wallet> filterToWallets, Set<WalletNode> filterToNodes) throws ServerException {
@@ -682,7 +759,7 @@ public class ElectrumServer {
             return true;
         }
 
-        WalletSyncLock walletSyncLock = walletSyncLocks.computeIfAbsent(wallet.hashCode(), w -> new WalletSyncLock());
+        CoinConnection.WalletSyncLock walletSyncLock = conn().walletSyncLocks.computeIfAbsent(wallet.hashCode(), w -> new CoinConnection.WalletSyncLock());
         synchronized(walletSyncLock) {
             if(!walletSyncLock.scriptHashesInitialized) {
                 addCalculatedScriptHashes(wallet);
@@ -700,8 +777,8 @@ public class ElectrumServer {
                     }
 
                     //Taken before the fetch, so an invalidation arriving while this pass runs can be told from one the pass is acting on
-                    Set<String> invalidatedBeforeFetch = Set.copyOf(reorgInvalidatedScriptHashes);
-                    int reorgsBeforeFetch = reorgCount;
+                    Set<String> invalidatedBeforeFetch = Set.copyOf(conn().reorgInvalidatedScriptHashes);
+                    int reorgsBeforeFetch = conn().reorgCount;
                     Map<String, String> previousScriptHashes = getCalculatedScriptHashes(wallet);
                     Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap = (nodes == null ? getHistory(wallet) : getHistory(wallet, nodes));
                     getReferencedTransactions(wallet, nodeTransactionMap);
@@ -709,12 +786,12 @@ public class ElectrumServer {
 
                     //A reorg reconciled while this pass was in flight was invalidated against the outputs the wallet held at the time, which do not include
                     //a payment this pass has just found above the fork. The wallet may have had nothing above it then, and so not have refreshed at all
-                    if(reorgCount != reorgsBeforeFetch && invalidateWalletScriptHashesForReorg(wallet, lastReorgForkHeight)) {
+                    if(conn().reorgCount != reorgsBeforeFetch && invalidateWalletScriptHashesForReorg(conn(), wallet, conn().lastReorgForkHeight)) {
                         EventManager.get().post(new RequestWalletRefreshEvent(wallet));
                     }
 
                     //A node invalidated by a reorg has no retrieved status left to compare against, so it must not count as changed history below
-                    Set<String> invalidatedScriptHashes = Set.copyOf(reorgInvalidatedScriptHashes);
+                    Set<String> invalidatedScriptHashes = Set.copyOf(conn().reorgInvalidatedScriptHashes);
 
                     //Add all of the script hashes we have now fetched the history for so we don't need to fetch again until the script hash status changes
                     Set<WalletNode> updatedNodes = new HashSet<>();
@@ -722,7 +799,7 @@ public class ElectrumServer {
                     for(WalletNode node : (nodes == null ? walletNodes.keySet() : nodes)) {
                         String scriptHash = getScriptHash(node);
                         String subscribedStatus = getSubscribedScriptHashStatus(scriptHash);
-                        if(!Objects.equals(subscribedStatus, retrievedScriptHashes.get(scriptHash))) {
+                        if(!Objects.equals(subscribedStatus, conn().retrievedScriptHashes.get(scriptHash))) {
                             updatedNodes.add(node);
                         }
 
@@ -730,7 +807,7 @@ public class ElectrumServer {
                         //invalidated data the pass had already fetched, so its status stays cleared for the refresh the reorg triggers. Restoring it
                         //would leave the node looking up to date while it still holds what the orphaned block proved, and nothing would fetch it again
                         if(invalidatedBeforeFetch.contains(scriptHash) || !invalidatedScriptHashes.contains(scriptHash)) {
-                            retrievedScriptHashes.put(scriptHash, subscribedStatus);
+                            conn().retrievedScriptHashes.put(scriptHash, subscribedStatus);
                         }
                     }
 
@@ -743,7 +820,7 @@ public class ElectrumServer {
                         }).collect(Collectors.toSet());
                         if(!changedNodes.isEmpty()
                                 && changedNodes.equals(walletNodes.entrySet().stream().filter(entry -> !entry.getValue().isEmpty()).map(Map.Entry::getKey).collect(Collectors.toSet()))
-                                && !sameHeightTxioScriptHashes.containsAll(changedNodes.stream().map(ElectrumServer::getScriptHash).collect(Collectors.toSet()))) {
+                                && !conn().sameHeightTxioScriptHashes.containsAll(changedNodes.stream().map(ElectrumServer::getScriptHash).collect(Collectors.toSet()))) {
                             //All used nodes on a non-empty wallet have changed history. Abort and trigger a full refresh.
                             log.info("All used nodes on a non-empty wallet have changed history. Triggering a full wallet refresh.");
                             throw new AllHistoryChangedException();
@@ -754,7 +831,7 @@ public class ElectrumServer {
                     //before this pass fetched anything is cleared: the rest is for the refresh the reorg triggers, which has not run yet
                     if(nodes == null && !invalidatedBeforeFetch.isEmpty()) {
                         Set<String> walletScriptHashes = walletNodes.keySet().stream().map(ElectrumServer::getScriptHash).collect(Collectors.toSet());
-                        reorgInvalidatedScriptHashes.removeAll(invalidatedBeforeFetch.stream().filter(walletScriptHashes::contains).collect(Collectors.toSet()));
+                        conn().reorgInvalidatedScriptHashes.removeAll(invalidatedBeforeFetch.stream().filter(walletScriptHashes::contains).collect(Collectors.toSet()));
                     }
 
                     //Clear transaction outputs for nodes that have no history - this is useful when a transaction is replaced in the mempool. A node a reorg
@@ -762,7 +839,7 @@ public class ElectrumServer {
                     if(nodes != null) {
                         for(WalletNode node : nodes) {
                             String scriptHash = getScriptHash(node);
-                            if(retrievedScriptHashes.get(scriptHash) == null && !node.getTransactionOutputs().isEmpty()
+                            if(conn().retrievedScriptHashes.get(scriptHash) == null && !node.getTransactionOutputs().isEmpty()
                                     && (invalidatedBeforeFetch.contains(scriptHash) || !invalidatedScriptHashes.contains(scriptHash))) {
                                 log.debug("Clearing transaction history for " + node);
                                 node.updateTransactionOutputs(node.getWallet(), Collections.emptySet());
@@ -795,7 +872,7 @@ public class ElectrumServer {
      * Returns whether every one of them could be compared, which is false while the store has yet to reach one. The comparison is then made again on
      * a later fetch, from the height it was first made from: the fetch in between moves the wallet's stored height on to the current tip.
      */
-    private static boolean checkStoredProofs(Wallet wallet, WalletSyncLock walletSyncLock) throws ServerException {
+    private static boolean checkStoredProofs(Wallet wallet, CoinConnection.WalletSyncLock walletSyncLock) throws ServerException {
         if(walletSyncLock.storedProofsFromHeight == null) {
             int startHeight = Network.get().getHeaderCheckpoints().getMaxHeight() + 1;
             Integer storedHeight = wallet.getStoredBlockHeight();
@@ -825,10 +902,10 @@ public class ElectrumServer {
 
             if(orphanedHeight < Integer.MAX_VALUE) {
                 int forkHeight = orphanedHeight - 1;
-                synchronized(headerSyncLock) {
-                    lastReorgForkHeight = Math.min(lastReorgForkHeight, forkHeight);
+                synchronized(conn().headerSyncLock) {
+                    conn().lastReorgForkHeight = Math.min(conn().lastReorgForkHeight, forkHeight);
                 }
-                invalidateWalletScriptHashesForReorg(wallet, forkHeight);
+                invalidateWalletScriptHashesForReorg(conn(), wallet, forkHeight);
             }
 
             return compared;
@@ -929,7 +1006,7 @@ public class ElectrumServer {
         log.debug("Fetched history for: " + nodeTransactionMap.keySet());
 
         //Set the remaining WalletNode keys in nodeTransactionMap to empty sets to indicate no history (if no script hash history has already been retrieved in a previous call)
-        getAddressNodes(wallet, purposeNode).stream().filter(node -> !nodeTransactionMap.containsKey(node) && retrievedScriptHashes.get(getScriptHash(node)) == null).forEach(node -> nodeTransactionMap.put(node, Collections.emptySet()));
+        getAddressNodes(wallet, purposeNode).stream().filter(node -> !nodeTransactionMap.containsKey(node) && conn().retrievedScriptHashes.get(getScriptHash(node)) == null).forEach(node -> nodeTransactionMap.put(node, Collections.emptySet()));
     }
 
     private void getHistoryToGapLimit(Wallet wallet, Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap, WalletNode purposeNode) throws ServerException {
@@ -1010,7 +1087,7 @@ public class ElectrumServer {
             }
 
             //Optimistic optimizations from guessing the script hash status based on known information
-            Map<Sha256Hash, BlockTransaction> candidateTxs = new LinkedHashMap<>(broadcastedTransactions);
+            Map<Sha256Hash, BlockTransaction> candidateTxs = new LinkedHashMap<>(conn().broadcastedTransactions);
             wallet.getTransactions().forEach((txid, blkTx) -> {
                 if(blkTx.getHeight() <= 0) {
                     candidateTxs.putIfAbsent(txid, blkTx);
@@ -1077,7 +1154,7 @@ public class ElectrumServer {
 
             if(!pathScriptHashes.isEmpty()) {
                 //Even if we have some successes, failure to retrieve all references will result in an incomplete wallet history. Don't proceed if that's the case.
-                Map<String, ScriptHashTx[]> result = electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
+                Map<String, ScriptHashTx[]> result = conn().electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
 
                 for(String path : result.keySet()) {
                     ScriptHashTx[] txes = result.get(path);
@@ -1147,10 +1224,10 @@ public class ElectrumServer {
                     String subscribedStatus = getSubscribedScriptHashStatus(scriptHash);
                     if(subscribedStatus != null) {
                         //Already subscribed, but still need to fetch history from a used node if not previously fetched or present
-                        if(!subscribedStatus.equals(retrievedScriptHashes.get(scriptHash)) || !subscribedStatus.equals(getScriptHashStatus(scriptHash, node))) {
+                        if(!subscribedStatus.equals(conn().retrievedScriptHashes.get(scriptHash)) || !subscribedStatus.equals(getScriptHashStatus(scriptHash, node))) {
                             nodeTransactionMap.put(node, new TreeSet<>());
                         }
-                    } else if(!subscribedScriptHashes.containsKey(scriptHash) && scriptHashes.add(scriptHash)) {
+                    } else if(!conn().subscribedScriptHashes.containsKey(scriptHash) && scriptHashes.add(scriptHash)) {
                         //Unique script hash we are not yet subscribed to
                         pathScriptHashes.put(node.getDerivationPath(), scriptHash);
                         pathNodes.put(node.getDerivationPath(), node);
@@ -1164,7 +1241,7 @@ public class ElectrumServer {
                 return;
             }
 
-            Map<String, String> result = electrumServerRpc.subscribeScriptHashes(getTransport(), wallet, pathScriptHashes);
+            Map<String, String> result = conn().electrumServerRpc.subscribeScriptHashes(getTransport(), wallet, pathScriptHashes);
 
             for(String path : result.keySet()) {
                 String status = result.get(path);
@@ -1176,7 +1253,7 @@ public class ElectrumServer {
                     //Check if there is history for this script hash, and if the history has changed since last fetched. The comparison against the
                     //node's own calculated status is what the already subscribed branch makes: subscriptions drop on every connect while retrieved
                     //statuses survive, so a node whose outputs disagree with the server would otherwise sit unfetched until its status changed
-                    if(status != null && (!status.equals(retrievedScriptHashes.get(scriptHash)) || !status.equals(getScriptHashStatus(scriptHash, node)))) {
+                    if(status != null && (!status.equals(conn().retrievedScriptHashes.get(scriptHash)) || !status.equals(getScriptHashStatus(scriptHash, node)))) {
                         //Set the value for this node to be an empty set to mark it as requiring a get_history RPC call for this wallet
                         nodeTransactionMap.put(node, new TreeSet<>());
                     }
@@ -1203,7 +1280,7 @@ public class ElectrumServer {
 
             Map<String, ScriptHashTx[]> result = new HashMap<>();
             if(!pathScriptHashes.isEmpty()) {
-                result = electrumServerRpc.getScriptHashHistory(getTransport(), null, pathScriptHashes, false);
+                result = conn().electrumServerRpc.getScriptHashHistory(getTransport(), null, pathScriptHashes, false);
             }
 
             for(String index : result.keySet()) {
@@ -1263,8 +1340,8 @@ public class ElectrumServer {
                 } else {
                     entry.setValue(blockTransaction.getTransaction());
                 }
-            } else if(broadcastedTransactions.containsKey(reference.getHash())) {
-                entry.setValue(broadcastedTransactions.get(reference.getHash()).getTransaction());
+            } else if(conn().broadcastedTransactions.containsKey(reference.getHash())) {
+                entry.setValue(conn().broadcastedTransactions.get(reference.getHash()).getTransaction());
             }
         }
 
@@ -1307,7 +1384,7 @@ public class ElectrumServer {
         //A re-proof at an unchanged height leaves the map equal to what the wallet holds, since a block hash is not part of that comparison
         if(!transactionMap.equals(wallet.getTransactions()) || !proven.isEmpty()) {
             wallet.updateTransactions(transactionMap);
-            broadcastedTransactions.keySet().removeAll(transactionMap.entrySet().stream().filter(entry -> entry.getValue().getHeight() > 0)
+            conn().broadcastedTransactions.keySet().removeAll(transactionMap.entrySet().stream().filter(entry -> entry.getValue().getHeight() > 0)
                     .map(Map.Entry::getKey).collect(Collectors.toSet()));
         }
     }
@@ -1413,7 +1490,7 @@ public class ElectrumServer {
         }
 
         log.warn("Server could not supply transaction proofs, disabling transaction verification for this session: " + e.getMessage());
-        serverCapability.withMerkleProofs(false);
+        conn().serverCapability.withMerkleProofs(false);
     }
 
     /**
@@ -1426,7 +1503,7 @@ public class ElectrumServer {
         }
 
         log.warn("Server does not support " + e.getMethod() + ", disabling transaction verification for this session");
-        serverCapability.withMerkleProofs(false);
+        conn().serverCapability.withMerkleProofs(false);
     }
 
     /**
@@ -1555,14 +1632,14 @@ public class ElectrumServer {
         if(!found.isEmpty()) {
             unsigned.addAll(found);
             log.warn("The connected server reported transactions spending from " + wallet.getFullName() + " that are not validly signed: " + found);
-            Set<Sha256Hash> unwarned = found.stream().filter(unsignedWarnedTxids::add).collect(Collectors.toCollection(LinkedHashSet::new));
+            Set<Sha256Hash> unwarned = found.stream().filter(conn().unsignedWarnedTxids::add).collect(Collectors.toCollection(LinkedHashSet::new));
             if(!unwarned.isEmpty()) {
                 EventManager.get().post(new UnsignedTransactionsEvent(wallet, unwarned));
             }
         }
 
         unchecked.removeAll(unsigned);
-        Set<Sha256Hash> uncheckedUnwarned = unchecked.stream().filter(uncheckedWarnedTxids::add).collect(Collectors.toCollection(LinkedHashSet::new));
+        Set<Sha256Hash> uncheckedUnwarned = unchecked.stream().filter(conn().uncheckedWarnedTxids::add).collect(Collectors.toCollection(LinkedHashSet::new));
         if(!uncheckedUnwarned.isEmpty()) {
             EventManager.get().post(new UncheckedTransactionsEvent(wallet, uncheckedUnwarned));
         }
@@ -1613,7 +1690,7 @@ public class ElectrumServer {
         }
 
         try {
-            Map<String, String> result = electrumServerRpc.getTransactions(getTransport(), wallet, txids);
+            Map<String, String> result = conn().electrumServerRpc.getTransactions(getTransport(), wallet, txids);
             for(Map.Entry<String, String> entry : result.entrySet()) {
                 try {
                     Transaction transaction = new Transaction(Utils.hexToBytes(entry.getValue()));
@@ -1635,7 +1712,7 @@ public class ElectrumServer {
      * so an ordinary pass reads neither the store nor the disk.
      */
     private static boolean isProvenAgainstOrphanedHeader(BlockTransaction existing) throws ServerException {
-        if(existing.getBlockHash() == null || existing.getHeight() <= lastReorgForkHeight) {
+        if(existing.getBlockHash() == null || existing.getHeight() <= conn().lastReorgForkHeight) {
             return false;       //history from before this feature, or a height no reorg this session has reached
         }
 
@@ -1652,7 +1729,7 @@ public class ElectrumServer {
      * a transaction on a branch it has moved to before announcing that branch's tip, so a proof is only taken as false against the chain the server is on.
      */
     private BlockHeader getReconciledHeader(int height) throws ServerException {
-        synchronized(headerSyncLock) {
+        synchronized(conn().headerSyncLock) {
             HeaderStore store = getHeaderStore();
             try {
                 if(height < store.getStartHeight() || height > store.getTipHeight()) {
@@ -1705,7 +1782,7 @@ public class ElectrumServer {
 
             Map<String, TransactionMerkleProof> proofs;
             try {
-                proofs = electrumServerRpc.getTransactionMerkleProofs(getTransport(), wallet, outstanding.values());
+                proofs = conn().electrumServerRpc.getTransactionMerkleProofs(getTransport(), wallet, outstanding.values());
                 batchFailure = null;
                 answered = true;
             } catch(UnsupportedMethodException e) {
@@ -1774,13 +1851,13 @@ public class ElectrumServer {
      */
     public BlockHeader getProvenHeader(Sha256Hash txid, int height) throws ServerException {
         String pair = txid + ":" + height;
-        BlockHeader provenHeader = provenTransactionHeaders.get(pair);
+        BlockHeader provenHeader = conn().provenTransactionHeaders.get(pair);
         if(provenHeader != null) {
             return provenHeader;    //a transaction reopened, or open in a second tab, and the answer cannot have changed while the block stands
         }
 
         BlockTransactionHash reference = new BlockTransaction(txid, height, null, null, null);
-        int reorgsBefore = reorgCount;
+        int reorgsBefore = conn().reorgCount;
         BlockHeader header;
         try {
             //The wallet paths' own verification, so that the retries telling a server momentarily unable to answer from one that cannot substantiate
@@ -1805,9 +1882,9 @@ public class ElectrumServer {
         //Remembered only where no reorg intervened, under the lock reconcile holds while it clears: a proof resolving across one would otherwise
         //be written behind that clear, leaving an entry proven against a header the chain no longer holds. The proof itself still stands or falls
         //on the header it reconstructed, so it is returned either way
-        synchronized(headerSyncLock) {
-            if(reorgCount == reorgsBefore) {
-                provenTransactionHeaders.put(pair, header);
+        synchronized(conn().headerSyncLock) {
+            if(conn().reorgCount == reorgsBefore) {
+                conn().provenTransactionHeaders.put(pair, header);
             }
         }
 
@@ -1847,7 +1924,7 @@ public class ElectrumServer {
             blockTransaction = new BlockTransaction(blockTransaction.getHash(), blockTransaction.getHeight(), null, blockTransaction.getFee(), blockTransaction.getTransaction(), null);
         }
 
-        BlockHeader provenHeader = provenTransactionHeaders.get(blockTransaction.getHashAsString() + ":" + blockTransaction.getHeight());
+        BlockHeader provenHeader = conn().provenTransactionHeaders.get(blockTransaction.getHashAsString() + ":" + blockTransaction.getHeight());
         if(provenHeader == null) {
             return blockTransaction;
         }
@@ -1890,7 +1967,7 @@ public class ElectrumServer {
         HeaderCheckpoints checkpoints = Network.get().getHeaderCheckpoints();
         Set<Integer> subCheckpointHeights = new TreeSet<>();
         for(int height : heights) {
-            if(height > 0 && height <= checkpoints.getMaxHeight() && !verifiedHistoricalHeaders.containsKey(height)) {
+            if(height > 0 && height <= checkpoints.getMaxHeight() && !conn().verifiedHistoricalHeaders.containsKey(height)) {
                 subCheckpointHeights.add(height);
             }
         }
@@ -1900,12 +1977,12 @@ public class ElectrumServer {
         }
 
         //Under the same lock as the forward sync and the single range fetch, so that two wallets restoring over the same periods fetch each once
-        synchronized(headerSyncLock) {
+        synchronized(conn().headerSyncLock) {
             Map<Integer, Integer> ranges = new TreeMap<>();
             for(int height : subCheckpointHeights) {
                 //A height already verified needs nothing, and one an added range covers is fetched by that range. Ranges reach up to the nearest
                 //verified header, so one usually covers a period - but not where part of it was verified already, hence asking rather than assuming
-                if(!verifiedHistoricalHeaders.containsKey(height) && ranges.entrySet().stream()
+                if(!conn().verifiedHistoricalHeaders.containsKey(height) && ranges.entrySet().stream()
                         .noneMatch(range -> range.getKey() <= height && height < range.getKey() + range.getValue())) {
                     ranges.put(height, getVerifiedAnchorHeight(height, checkpoints.getPinnedHeightAtOrAbove(height)) - height + 1);
                 }
@@ -1917,7 +1994,7 @@ public class ElectrumServer {
 
             Map<Integer, BlockHeaders> chunks;
             try {
-                chunks = electrumServerRpc.getBlockHeadersChunks(getTransport(), ranges);
+                chunks = conn().electrumServerRpc.getBlockHeadersChunks(getTransport(), ranges);
             } catch(UnsupportedMethodException e) {
                 throw e;
             } catch(ElectrumServerRpcException e) {
@@ -1976,11 +2053,11 @@ public class ElectrumServer {
         return references.stream().filter(reference -> {
             String pair = reference.getHashAsString() + ":" + reference.getHeight();
             if(shownFalse) {
-                proofWarnedPairs.add(pair);
-                return proofsShownFalseWarnedPairs.add(pair);
+                conn().proofWarnedPairs.add(pair);
+                return conn().proofsShownFalseWarnedPairs.add(pair);
             }
 
-            return proofWarnedPairs.add(pair);
+            return conn().proofWarnedPairs.add(pair);
         }).collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
@@ -2002,7 +2079,7 @@ public class ElectrumServer {
 
             for(Iterator<Integer> iter = blockHeights.iterator(); iter.hasNext(); ) {
                 Integer blockHeight = iter.next();
-                BlockHeader retrievedHeader = retrievedBlockHeaders.get(blockHeight);
+                BlockHeader retrievedHeader = conn().retrievedBlockHeaders.get(blockHeight);
                 if(retrievedHeader != null) {
                     blockHeaderMap.put(blockHeight, retrievedHeader);
                     iter.remove();
@@ -2013,7 +2090,7 @@ public class ElectrumServer {
                 return blockHeaderMap;
             }
 
-            Map<Integer, String> result = electrumServerRpc.getBlockHeaders(getTransport(), wallet, blockHeights);
+            Map<Integer, String> result = conn().electrumServerRpc.getBlockHeaders(getTransport(), wallet, blockHeights);
 
             for(Integer height : result.keySet()) {
                 byte[] blockHeaderBytes = Utils.hexToBytes(result.get(height));
@@ -2044,11 +2121,11 @@ public class ElectrumServer {
      */
     private static void putVerifiedHeaders(Map<Integer, BlockHeader> blockHeaderMap, Set<Integer> blockHeights) {
         try {
-            HeaderStore store = headerStore;
+            HeaderStore store = conn().headerStore;
             HeaderStore readable = store != null && store.isIntact() ? store : null;
             for(Iterator<Integer> iter = blockHeights.iterator(); iter.hasNext(); ) {
                 int height = iter.next();
-                BlockHeader header = verifiedHistoricalHeaders.get(height);
+                BlockHeader header = conn().verifiedHistoricalHeaders.get(height);
                 if(header == null && readable != null && height >= readable.getStartHeight() && height <= readable.getTipHeight()) {
                     header = readable.getHeader(height);
                 }
@@ -2069,18 +2146,18 @@ public class ElectrumServer {
      */
     static HeaderStore getHeaderStore() throws ServerException {
         try {
-            HeaderStore store = headerStore;
+            HeaderStore store = conn().headerStore;
             if(store != null && store.isIntact()) {
                 return store;
             }
 
-            synchronized(headerStoreLock) {
+            synchronized(conn().headerStoreLock) {
                 //A loaded store outlives the connection, so its file may have been removed or truncated underneath it since it was read
-                if(headerStore == null || !headerStore.isIntact()) {
-                    headerStore = HeaderStore.load(Network.get().getHeaderCheckpoints());
+                if(conn().headerStore == null || !conn().headerStore.isIntact()) {
+                    conn().headerStore = HeaderStore.load(Network.get().getHeaderCheckpoints());
                 }
 
-                return headerStore;
+                return conn().headerStore;
             }
         } catch(IOException e) {
             throw new ServerException("Could not load the block header store", e);
@@ -2094,7 +2171,7 @@ public class ElectrumServer {
      * are, meaning the session is broken.
      */
     void syncHeaders(ChainTip tip) throws ServerException {
-        synchronized(headerSyncLock) {
+        synchronized(conn().headerSyncLock) {
             HeaderStore store = getHeaderStore();
             try {
                 if(tip == null || tip.height() < store.getStartHeight()) {
@@ -2118,7 +2195,7 @@ public class ElectrumServer {
      * refusal, failure and unsupported outcomes its callers act on.
      */
     void syncHeadersTo(int height) throws ServerException {
-        synchronized(headerSyncLock) {
+        synchronized(conn().headerSyncLock) {
             HeaderStore store = getHeaderStore();
             try {
                 syncTo(store, height, AppServices.getAnnouncedTip());
@@ -2136,7 +2213,7 @@ public class ElectrumServer {
             }
 
             int startHeight = store.getTipHeight() + 1;
-            BlockHeaders chunk = electrumServerRpc.getBlockHeadersChunk(getTransport(), startHeight, HEADERS_CHUNK_SIZE);
+            BlockHeaders chunk = conn().electrumServerRpc.getBlockHeadersChunk(getTransport(), startHeight, HEADERS_CHUNK_SIZE);
             if(chunk.count == 0) {
                 throw new VerificationException("Server returned no headers from height " + startHeight + " while the store must reach height " + targetHeight);
             }
@@ -2173,7 +2250,7 @@ public class ElectrumServer {
         int endHeight = Math.min(tipHeight, store.getTipHeight() + 1);
         int startHeight = Math.max(endHeight - MAX_REORG_DEPTH + 1, store.getStartHeight());
         int count = endHeight - startHeight + 1;
-        BlockHeaders chunk = electrumServerRpc.getBlockHeadersChunk(getTransport(), startHeight, count);
+        BlockHeaders chunk = conn().electrumServerRpc.getBlockHeadersChunk(getTransport(), startHeight, count);
         if(chunk.count != count) {
             throw new VerificationException("Server returned " + chunk.count + " of " + count + " headers when reconciling to height " + endHeight);
         }
@@ -2224,21 +2301,24 @@ public class ElectrumServer {
 
         log.warn("Reorganising the block header store at height " + forkHeight + ", replacing " + (store.getTipHeight() - forkHeight) + " headers with " + segment.size());
         store.truncate(forkHeight);
-        lastReorgForkHeight = Math.min(lastReorgForkHeight, forkHeight);
+        conn().lastReorgForkHeight = Math.min(conn().lastReorgForkHeight, forkHeight);
         //Every announced tip is cached there and nothing else rewinds it, so above the fork it would name the replaced block at any height that was
         //one - only the current tip is replaced by the next announcement. Dropped with the headers they came from
         int reorganisedFrom = forkHeight;
-        retrievedBlockHeaders.keySet().removeIf(height -> height > reorganisedFrom);
+        conn().retrievedBlockHeaders.keySet().removeIf(height -> height > reorganisedFrom);
         //Cleared whole rather than above the fork, the height being half of the key: a reorg is rare, and what it costs is one proof per transaction reopened
-        provenTransactionHeaders.clear();
-        reorgCount++;
+        conn().provenTransactionHeaders.clear();
+        conn().reorgCount++;
         try {
             store.append(segment);
         } finally {
             //The truncation is what the wallets have to hear about, whether or not the replacement was written: a height above the fork was proven
             //against a header the store no longer holds either way. Dispatched on this thread, which is a wallet history thread as often as it is the
             //sync service: the wallet handler hops to the FX thread itself
-            EventManager.get().post(new ChainReorgEvent(forkHeight));
+            //The thread names its coin by its scope, the header sync service as much as a wallet history thread. The coin of the connection is
+            //only read where there is no scope, which is the application thread
+            com.sparrowwallet.drongo.Coin reorgCoin = com.sparrowwallet.drongo.Coin.getScoped();
+            EventManager.get().post(new ChainReorgEvent(forkHeight, reorgCoin != null ? reorgCoin : conn().connectedCoin));
         }
     }
 
@@ -2296,7 +2376,7 @@ public class ElectrumServer {
             return Network.get().getGenesisHeader();
         }
 
-        BlockHeader cached = verifiedHistoricalHeaders.get(height);
+        BlockHeader cached = conn().verifiedHistoricalHeaders.get(height);
         if(cached != null) {
             return cached;
         }
@@ -2304,8 +2384,8 @@ public class ElectrumServer {
         //One call at a time crosses the transport, so this lock defers no fetch the connection would not have deferred anyway. What it buys is dedup: a
         //concurrent wallet wanting this range finds it cached, and one wanting an overlapping range fetches only the part below what is now cached.
         //Were the transport ever to carry calls concurrently, this would become the limiter and would want an in flight map keyed by range instead
-        synchronized(headerSyncLock) {
-            cached = verifiedHistoricalHeaders.get(height);
+        synchronized(conn().headerSyncLock) {
+            cached = conn().verifiedHistoricalHeaders.get(height);
             if(cached != null) {
                 return cached;
             }
@@ -2313,7 +2393,7 @@ public class ElectrumServer {
             int count = getVerifiedAnchorHeight(height, checkpoints.getPinnedHeightAtOrAbove(height)) - height + 1;
             BlockHeaders chunk;
             try {
-                chunk = electrumServerRpc.getBlockHeadersChunk(getTransport(), height, count);
+                chunk = conn().electrumServerRpc.getBlockHeadersChunk(getTransport(), height, count);
             } catch(UnsupportedMethodException e) {
                 throw e;    //before the catch below, so the caller can disable verification for the session rather than reading a refusal
             } catch(VerificationException e) {
@@ -2333,7 +2413,7 @@ public class ElectrumServer {
      */
     private static int getVerifiedAnchorHeight(int height, int pinnedHeight) {
         for(int above = height + 1; above < pinnedHeight; above++) {
-            if(verifiedHistoricalHeaders.containsKey(above)) {
+            if(conn().verifiedHistoricalHeaders.containsKey(above)) {
                 return above;
             }
         }
@@ -2347,7 +2427,7 @@ public class ElectrumServer {
      */
     private static BlockHeader verifyAndCacheRange(int startHeight, int count, BlockHeaders chunk) {
         int anchorHeight = startHeight + count - 1;
-        BlockHeader anchor = verifiedHistoricalHeaders.get(anchorHeight);
+        BlockHeader anchor = conn().verifiedHistoricalHeaders.get(anchorHeight);
         Sha256Hash anchorHash = anchor != null ? anchor.getHash() : Network.get().getHeaderCheckpoints().getHash(anchorHeight);
         List<BlockHeader> headers = getLinkedHeaders(chunk, count, anchorHash);
         if(headers == null) {
@@ -2355,7 +2435,7 @@ public class ElectrumServer {
         }
 
         for(int i = 0; i < count; i++) {
-            verifiedHistoricalHeaders.put(startHeight + i, headers.get(i));
+            conn().verifiedHistoricalHeaders.put(startHeight + i, headers.get(i));
         }
 
         return headers.getFirst();
@@ -2407,7 +2487,7 @@ public class ElectrumServer {
     public static boolean isVerifyingTransactions() {
         //Litecoin headers cannot be verified yet (scrypt proof of work, no checkpoints), so the server is trusted for confirmations as before
         if(!Network.get().supportsHeaderVerification() || !Config.get().isVerifyTransactions() || Config.get().getServerType() == ServerType.BITCOIN_CORE
-                || serverCapability == null || !serverCapability.supportsMerkleProofs()) {
+                || !supportsMerkleProofs(conn().serverCapability)) {
             return false;
         }
 
@@ -2417,6 +2497,10 @@ public class ElectrumServer {
 
         ChainTip announced = AppServices.getAnnouncedTip();
         return announced == null || announced.height() >= Network.get().getHeaderCheckpoints().getMaxHeight();
+    }
+
+    private static boolean supportsMerkleProofs(ServerCapability capability) {
+        return capability != null && capability.supportsMerkleProofs();
     }
 
     /**
@@ -2450,7 +2534,7 @@ public class ElectrumServer {
             }
 
             if(!txids.isEmpty()) {
-                Map<String, String> result = electrumServerRpc.getTransactions(getTransport(), wallet, txids);
+                Map<String, String> result = conn().electrumServerRpc.getTransactions(getTransport(), wallet, txids);
 
                 String strErrorTx = Sha256Hash.ZERO_HASH.toString();
                 for(String txid : result.keySet()) {
@@ -2533,7 +2617,7 @@ public class ElectrumServer {
                             checkReferences.removeIf(ref -> ref.getHash().equals(reference.getHash()));
                             continue;
                         }
-                        if(electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) {
+                        if(conn().electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) {
                             blockDate = esploraServerRpc.getBlockDate(reference.getHashAsString());
                         }
                     } else {
@@ -2700,7 +2784,7 @@ public class ElectrumServer {
             txids.add(reference.toString());
         }
 
-        Map<String, VerboseTransaction> result = electrumServerRpc.getVerboseTransactions(getTransport(), txids, scriptHash);
+        Map<String, VerboseTransaction> result = conn().electrumServerRpc.getVerboseTransactions(getTransport(), txids, scriptHash);
 
         try {
             Map<Sha256Hash, BlockTransaction> transactionMap = new HashMap<>();
@@ -2724,7 +2808,7 @@ public class ElectrumServer {
 
     /** The fees of a block's non-coinbase transactions in block order, when the server lists them (Esplora with block routes). */
     public Optional<List<com.sparrowwallet.drongo.ordinals.track.BlockFee>> getBlockFees(int height, Sha256Hash blockHash) throws ServerException {
-        if(!(electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) || blockHash == null) {
+        if(!(conn().electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) || blockHash == null) {
             return Optional.empty();
         }
         try {
@@ -2736,13 +2820,18 @@ public class ElectrumServer {
 
     /** The hash of the block at a height from the headers the app has fetched, or null. */
     public static Sha256Hash getRetrievedBlockHash(int height) {
-        BlockHeader header = retrievedBlockHeaders.get(height);
+        return getRetrievedBlockHash(CoinConnections.currentCoin(), height);
+    }
+
+    /** The hash of the block at a height from the headers fetched from the given coin's server, or null. Never from another coin's */
+    public static Sha256Hash getRetrievedBlockHash(com.sparrowwallet.drongo.Coin coin, int height) {
+        BlockHeader header = CoinConnections.of(coin).retrievedBlockHeaders.get(height);
         return header == null ? null : header.getHash();
     }
 
     /** The hash of the block at a height: from an Esplora server, else from the headers the app has fetched. */
     public Optional<Sha256Hash> getBlockHashAt(int height) throws ServerException {
-        if(electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) {
+        if(conn().electrumServerRpc instanceof EsploraServerRpc esploraServerRpc) {
             try {
                 return Optional.of(Sha256Hash.wrap(esploraServerRpc.getBlockHash(height)));
             } catch(com.sparrowwallet.sparrow.net.esplora.EsploraException | IllegalArgumentException e) {
@@ -2755,7 +2844,7 @@ public class ElectrumServer {
     /** The txid at a position of the block at a height, empty past its end or where the server cannot say (Esplora, no id_from_pos). */
     public Optional<Sha256Hash> getTransactionIdAt(int height, int position) throws ServerException {
         try {
-            String txid = electrumServerRpc.getTransactionIdFromPosition(getTransport(), height, position);
+            String txid = conn().electrumServerRpc.getTransactionIdFromPosition(getTransport(), height, position);
             return txid == null ? Optional.empty() : Optional.of(Sha256Hash.wrap(txid));
         } catch(UnsupportedMethodException e) {
             return Optional.empty();
@@ -2798,7 +2887,7 @@ public class ElectrumServer {
 
     public Map<Integer, Double> getDefaultFeeEstimates(List<Integer> targetBlocks) throws ServerException {
         try {
-            Map<Integer, Double> targetBlocksFeeRatesBtcKb = electrumServerRpc.getFeeEstimates(getTransport(), targetBlocks);
+            Map<Integer, Double> targetBlocksFeeRatesBtcKb = conn().electrumServerRpc.getFeeEstimates(getTransport(), targetBlocks);
 
             Map<Integer, Double> targetBlocksFeeRatesSats = new TreeMap<>();
             for(Integer target : targetBlocksFeeRatesBtcKb.keySet()) {
@@ -2819,7 +2908,7 @@ public class ElectrumServer {
     }
 
     public Set<MempoolRateSize> getMempoolRateSizes() throws ServerException {
-        Map<Double, Long> feeRateHistogram = electrumServerRpc.getFeeRateHistogram(getTransport());
+        Map<Double, Long> feeRateHistogram = conn().electrumServerRpc.getFeeRateHistogram(getTransport());
         Set<MempoolRateSize> mempoolRateSizes = new TreeSet<>();
         for(Double fee : feeRateHistogram.keySet()) {
             mempoolRateSizes.add(new MempoolRateSize(fee, feeRateHistogram.get(fee)));
@@ -2829,7 +2918,7 @@ public class ElectrumServer {
     }
 
     public Double getMinimumRelayFee() throws ServerException {
-        Double minFeeRateBtcKb = electrumServerRpc.getMinimumRelayFee(getTransport());
+        Double minFeeRateBtcKb = conn().electrumServerRpc.getMinimumRelayFee(getTransport());
         if(minFeeRateBtcKb != null) {
             long minFeeRateSatsKb = (long)(minFeeRateBtcKb * Transaction.SATOSHIS_PER_BITCOIN);
             double minFeeRate = minFeeRateSatsKb / 1000d;
@@ -2848,17 +2937,17 @@ public class ElectrumServer {
     }
 
     public Map<Integer, BlockSummary> getBlockSummaryMap(Integer height, BlockHeader blockHeader) throws ServerException {
-        if(serverCapability.supportsBlockStats()) {
+        if(conn().serverCapability.supportsBlockStats()) {
             if(height == null) {
                 Integer current = AppServices.getCurrentBlockHeight();
                 if(current == null) {
                     return Collections.emptyMap();
                 }
                 Set<Integer> heights = IntStream.range(current - 1, current + 1).boxed().collect(Collectors.toSet());
-                Map<Integer, BlockStats> blockStats = electrumServerRpc.getBlockStats(getTransport(), heights);
+                Map<Integer, BlockStats> blockStats = conn().electrumServerRpc.getBlockStats(getTransport(), heights);
                 return blockStats.keySet().stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> blockStats.get(v).toBlockSummary()));
             } else {
-                Map<Integer, BlockStats> blockStats = electrumServerRpc.getBlockStats(getTransport(), Set.of(height));
+                Map<Integer, BlockStats> blockStats = conn().electrumServerRpc.getBlockStats(getTransport(), Set.of(height));
                 return blockStats.keySet().stream().collect(Collectors.toMap(java.util.function.Function.identity(), v -> blockStats.get(v).toBlockSummary()));
             }
         }
@@ -2932,16 +3021,16 @@ public class ElectrumServer {
         //Eagerly populate broadcastedTransactions before broadcasting and roll back on broadcast failure
         Sha256Hash txid = transaction.getTxId();
         BlockTransaction blkTx = new BlockTransaction(txid, 0, null, fee, transaction);
-        broadcastedTransactions.put(txid, blkTx);
+        conn().broadcastedTransactions.put(txid, blkTx);
 
         try {
             Sha256Hash broadcastTxid = broadcastTransactionPrivately(transaction);
             if(broadcastTxid == null) {
-                broadcastedTransactions.remove(txid);
+                conn().broadcastedTransactions.remove(txid);
             }
             return broadcastTxid;
         } catch(Exception e) {
-            broadcastedTransactions.remove(txid);
+            conn().broadcastedTransactions.remove(txid);
             throw e;
         }
     }
@@ -2976,7 +3065,7 @@ public class ElectrumServer {
         String rawtxHex = Utils.bytesToHex(rawtxBytes);
 
         try {
-            String strTxHash = electrumServerRpc.broadcastTransaction(getTransport(), rawtxHex);
+            String strTxHash = conn().electrumServerRpc.broadcastTransaction(getTransport(), rawtxHex);
             return getBroadcastTxid(transaction, Sha256Hash.wrap(strTxHash));
         } catch(ElectrumServerRpcException | IllegalStateException e) {
             if(!isMwebBroadcastFallback(com.sparrowwallet.drongo.Coin.get(), MwebServer.get() != null)) {
@@ -3013,7 +3102,7 @@ public class ElectrumServer {
         }
 
         Set<String> mempoolScriptHashes = new LinkedHashSet<>();
-        Map<String, ScriptHashTx[]> result = electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
+        Map<String, ScriptHashTx[]> result = conn().electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
         for(String path : result.keySet()) {
             ScriptHashTx[] txes = result.get(path);
             if(Arrays.stream(txes).map(ScriptHashTx::getBlockchainTransactionHash).anyMatch(ref -> txId.equals(ref.getHash()) && ref.getHeight() <= 0)) {
@@ -3035,7 +3124,7 @@ public class ElectrumServer {
         for(int i = 0; i < addresses.size(); i++) {
             pathScriptHashes.put("m/" + i, getScriptHash(addresses.get(i)));
         }
-        Map<String, ScriptHashTx[]> historyResult = addresses.isEmpty() ? Map.of() : electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
+        Map<String, ScriptHashTx[]> historyResult = addresses.isEmpty() ? Map.of() : conn().electrumServerRpc.getScriptHashHistory(getTransport(), wallet, pathScriptHashes, true);
         Set<String> txids = historyResult.values().stream().filter(Objects::nonNull).flatMap(Arrays::stream).map(scriptHashTx -> scriptHashTx.tx_hash).collect(Collectors.toSet());
 
         Map<Address, List<TransactionOutput>> utxos = new LinkedHashMap<>();
@@ -3047,7 +3136,7 @@ public class ElectrumServer {
             return utxos;
         }
 
-        Map<String, String> transactionsResult = electrumServerRpc.getTransactions(getTransport(), wallet, txids);
+        Map<String, String> transactionsResult = conn().electrumServerRpc.getTransactions(getTransport(), wallet, txids);
         Map<Script, Address> byScript = new HashMap<>();
         for(Address address : addresses) {
             byScript.put(address.getOutputScript(), address);
@@ -3133,21 +3222,22 @@ public class ElectrumServer {
     }
 
     public static Map<String, String> getSubscribedScriptHashes() {
-        return subscribedScriptHashes;
+        return conn().subscribedScriptHashes;
     }
 
     public static void requireSilentPaymentsSupport() {
-        if(serverCapability == null || !serverCapability.supportsSilentPayments()) {
+        ServerCapability capability = conn().serverCapability;
+        if(capability == null || !capability.supportsSilentPayments()) {
             throw new ElectrumServerRpcException("This server does not support silent payments");
         }
     }
 
     static SilentPaymentsScanCache getScanCache(String spAddress) {
-        return spScanCaches.get(spAddress);
+        return conn().spScanCaches.get(spAddress);
     }
 
     public static boolean hasSilentPaymentsCache(SilentPaymentScanAddress scanAddress) {
-        return spScanCaches.containsKey(scanAddress.getAddress());
+        return conn().spScanCaches.containsKey(scanAddress.getAddress());
     }
 
     public static boolean isSilentPaymentsFullyCovered(SilentPaymentScanAddress scanAddress) {
@@ -3155,7 +3245,7 @@ public class ElectrumServer {
             return false;
         }
 
-        SilentPaymentsScanCache cache = spScanCaches.get(scanAddress.getAddress());
+        SilentPaymentsScanCache cache = conn().spScanCaches.get(scanAddress.getAddress());
         if(cache == null) {
             return false;
         }
@@ -3177,8 +3267,8 @@ public class ElectrumServer {
         return cormorant;
     }
 
-    private static void cancelSilentPaymentScans() {
-        for(SilentPaymentsScanCache cache : spScanCaches.values()) {
+    private static void cancelSilentPaymentScans(CoinConnection connection) {
+        for(SilentPaymentsScanCache cache : connection.spScanCaches.values()) {
             cache.lock();
             try {
                 cache.cancel();
@@ -3196,8 +3286,10 @@ public class ElectrumServer {
      */
     public static void holdSilentPaymentSubscription(Wallet wallet, SilentPaymentScanAddress scanAddress, int neededStart) throws ServerException {
         requireSilentPaymentsSupport();
+        //One connection throughout: the cache registered below is the one rolled back
+        CoinConnection connection = conn();
         String spAddress = scanAddress.getAddress();
-        SilentPaymentsScanCache cache = spScanCaches.computeIfAbsent(spAddress, k -> new SilentPaymentsScanCache());
+        SilentPaymentsScanCache cache = connection.spScanCaches.computeIfAbsent(spAddress, k -> new SilentPaymentsScanCache());
 
         boolean needSubscribe;
         SilentPaymentsScanCache.Snapshot rollbackSnapshot = null;
@@ -3214,7 +3306,7 @@ public class ElectrumServer {
                 } catch(InterruptedException e) {
                     Thread.currentThread().interrupt();
                     if(cache.decrementRefCount()) {
-                        spScanCaches.remove(spAddress);
+                        connection.spScanCaches.remove(spAddress);
                     }
                     throw new ServerException("Interrupted waiting for silent payments subscription to establish", e);
                 }
@@ -3223,7 +3315,7 @@ public class ElectrumServer {
             if(cache.isCancelled()) {
                 //First caller's subscribe failed (or scan was cancelled) — propagate.
                 if(cache.decrementRefCount()) {
-                    spScanCaches.remove(spAddress);
+                    connection.spScanCaches.remove(spAddress);
                 }
                 throw new ServerException("Silent payments subscription failed for " + spAddress);
             }
@@ -3247,7 +3339,7 @@ public class ElectrumServer {
             try {
                 String scanPrivHex = Utils.bytesToHex(scanAddress.getScanKey().getPrivKeyBytes());
                 String spendPubHex = Utils.bytesToHex(scanAddress.getSpendKey().getPubKey(true));
-                SilentPaymentsSubscription response = electrumServerRpc.subscribeSilentPayments(getTransport(), wallet, scanPrivHex, spendPubHex, neededStart, NO_LABELS);
+                SilentPaymentsSubscription response = connection.electrumServerRpc.subscribeSilentPayments(getTransport(), wallet, scanPrivHex, spendPubHex, neededStart, NO_LABELS);
                 cache.lock();
                 try {
                     postSilentPaymentsNotified(spAddress, cache.setServerStart(response.start_height, TcpTransport.getLastResponseSequence()));
@@ -3263,7 +3355,7 @@ public class ElectrumServer {
                         cache.cancel();
                     }
                     if(cache.decrementRefCount()) {
-                        spScanCaches.remove(spAddress);
+                        connection.spScanCaches.remove(spAddress);
                     }
                 } finally {
                     cache.unlock();
@@ -3300,7 +3392,7 @@ public class ElectrumServer {
 
     public List<SilentPaymentsTx> getSilentPaymentHistory(SilentPaymentScanAddress scanAddress) throws ServerException {
         String spAddress = scanAddress.getAddress();
-        SilentPaymentsScanCache cache = spScanCaches.get(spAddress);
+        SilentPaymentsScanCache cache = conn().spScanCaches.get(spAddress);
         if(cache == null) {
             throw new IllegalStateException("No silent payments subscription is held for " + spAddress);
         }
@@ -3326,7 +3418,8 @@ public class ElectrumServer {
 
     public static void releaseSilentPaymentSubscription(SilentPaymentScanAddress scanAddress) {
         String spAddress = scanAddress.getAddress();
-        SilentPaymentsScanCache cache = spScanCaches.get(spAddress);
+        CoinConnection connection = conn();
+        SilentPaymentsScanCache cache = connection.spScanCaches.get(spAddress);
         if(cache == null) {
             return;
         }
@@ -3337,7 +3430,7 @@ public class ElectrumServer {
             unsubscribe = cache.decrementRefCount();
             if(unsubscribe) {
                 cache.cancel();
-                spScanCaches.remove(spAddress);
+                conn().spScanCaches.remove(spAddress);
             }
         } finally {
             cache.unlock();
@@ -3380,7 +3473,7 @@ public class ElectrumServer {
                 transactionMap.put(txid, existing);
                 alreadyInWallet.add(txid);
             } else {
-                existing = broadcastedTransactions.get(txid);
+                existing = conn().broadcastedTransactions.get(txid);
                 if(existing != null) {
                     transactionMap.put(txid, existing);
                 } else {
@@ -3552,15 +3645,15 @@ public class ElectrumServer {
     }
 
     public static String getSubscribedScriptHashStatus(String scriptHash) {
-        return subscribedScriptHashes.get(scriptHash);
+        return conn().subscribedScriptHashes.get(scriptHash);
     }
 
     public static void updateSubscribedScriptHashStatus(String scriptHash, String status) {
-        subscribedScriptHashes.put(scriptHash, status);
+        conn().subscribedScriptHashes.put(scriptHash, status);
     }
 
     public static void updateRetrievedBlockHeaders(Integer blockHeight, BlockHeader blockHeader) {
-        retrievedBlockHeaders.put(blockHeight, blockHeader);
+        conn().retrievedBlockHeaders.put(blockHeight, blockHeader);
     }
 
     /**
@@ -3609,7 +3702,7 @@ public class ElectrumServer {
         }
 
         int maxCheckpointHeight = Network.get().getHeaderCheckpoints().getMaxHeight();
-        if(tipReachedCheckpoints && tip.height < maxCheckpointHeight) {
+        if(conn().tipReachedCheckpoints && tip.height < maxCheckpointHeight) {
             return "Announced block header tip at height " + tip.height + " is below the last verified checkpoint at height " + maxCheckpointHeight
                     + ", which the connected server has already announced a tip above";
         }
@@ -3622,38 +3715,43 @@ public class ElectrumServer {
      * and the status warning is shown at most once per episode of invalid tips (reset on any valid tip).
      */
     static void warnInvalidTip(String message) {
+        warnInvalidTip(conn(), message);
+    }
+
+    //For a caller that hands the warning to another thread: the connection is the one the tip was announced on, taken before the hand over
+    static void warnInvalidTip(CoinConnection connection, String message) {
         long now = System.currentTimeMillis();
-        if(now - lastTipWarningLoggedAt > TIP_WARNING_INTERVAL_MILLIS) {
-            lastTipWarningLoggedAt = now;
+        if(now - connection.lastTipWarningLoggedAt > TIP_WARNING_INTERVAL_MILLIS) {
+            connection.lastTipWarningLoggedAt = now;
             log.warn(message);
 
-            if(!invalidTipWarned) {
-                invalidTipWarned = true;
+            if(!connection.invalidTipWarned) {
+                connection.invalidTipWarned = true;
                 Platform.runLater(() -> EventManager.get().post(new StatusEvent("Warning: Ignoring invalid block header announced by the server", 120)));
             }
         }
     }
 
     private static void initializeTip(BlockHeaderTip tip) {
-        lastTipHash = null;
+        conn().lastTipHash = null;
         updateTipReceived(tip);
         //Public servers are never mid-sync, so seed the staleness clock from the tip timestamp to warn promptly on an already stale server
         if(Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER) {
-            lastTipReceivedAt = Math.min(lastTipReceivedAt, tip.getBlockHeader().getTime() * 1000);
+            conn().lastTipReceivedAt = Math.min(conn().lastTipReceivedAt, tip.getBlockHeader().getTime() * 1000);
         }
     }
 
     static void updateTipReceived(BlockHeaderTip tip) {
         //Only a block not seen before shows the server is still following the chain
         Sha256Hash tipHash = tip.getBlockHeader().getHash();
-        if(!tipHash.equals(lastTipHash)) {
-            lastTipHash = tipHash;
-            lastTipReceivedAt = System.currentTimeMillis();
-            staleTipWarned = false;
+        if(!tipHash.equals(conn().lastTipHash)) {
+            conn().lastTipHash = tipHash;
+            conn().lastTipReceivedAt = System.currentTimeMillis();
+            conn().staleTipWarned = false;
         }
-        invalidTipWarned = false;
+        conn().invalidTipWarned = false;
         if(tip.height >= Network.get().getHeaderCheckpoints().getMaxHeight()) {
-            tipReachedCheckpoints = true;
+            conn().tipReachedCheckpoints = true;
         }
     }
 
@@ -3775,10 +3873,20 @@ public class ElectrumServer {
 
     public static class ConnectionService extends ScheduledService<FeeRatesUpdatedEvent> implements Thread.UncaughtExceptionHandler {
         private static final int FEE_RATES_PERIOD = 30 * 1000;
+        //For a web server that has said it limits requests
+        private static final int LIMITED_FEE_RATES_PERIOD = 5 * 60 * 1000;
 
         private final boolean subscribe;
+        //The coin this service always connects for, or null for one that connects for the coin in front when an attempt starts (a server test)
+        private final com.sparrowwallet.drongo.Coin fixedCoin;
         private boolean firstCall = true;
         private Thread reader;
+        //The task of the latest run, by which an earlier one that was cancelled can tell it has been replaced
+        private volatile Task<FeeRatesUpdatedEvent> currentTask;
+        //Whether this service is done with for good, so that its coin's connection is forgotten and not only closed
+        private volatile boolean retired;
+        //Whether it was this service that started the bridge to the user's own node, and so is the one that stops it
+        private volatile boolean startedCormorant;
         private long feeRatesRetrievedAt;
         private int esploraTipHeight;
         private final Bwt bwt = new Bwt();
@@ -3787,19 +3895,45 @@ public class ElectrumServer {
         private Throwable bwtStartException;
         private boolean shutdown;
 
+        //The coin this service connects for: the one it was made for, or with none the focused coin when a connection attempt starts, kept until
+        //the next attempt. Every event of this connection carries it, including the disconnection, which is posted after the connected coin of
+        //its connection has been cleared. It is also the only coin whose connection this service closes
+        private volatile com.sparrowwallet.drongo.Coin coin;
+
         public ConnectionService() {
             this(true);
         }
 
         public ConnectionService(boolean subscribe) {
+            this(null, subscribe);
+        }
+
+        /** A service that connects for the given coin whatever coin is in front, and closes only that coin's connection */
+        public ConnectionService(com.sparrowwallet.drongo.Coin coin) {
+            this(coin, true);
+        }
+
+        public ConnectionService(com.sparrowwallet.drongo.Coin coin, boolean subscribe) {
+            this.fixedCoin = coin;
+            this.coin = coin;
             this.subscribe = subscribe;
+        }
+
+        /** The coin of the connection this service makes or last made, or null before its first start. */
+        public com.sparrowwallet.drongo.Coin getCoin() {
+            return coin;
         }
 
         @Override
         protected Task<FeeRatesUpdatedEvent> createTask() {
-            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it (strict scoping)
-            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
-            return new Task<>() {
+            //createTask runs on the FX thread: where the service was made for no coin, capture the focused coin here. The worker is scoped to
+            //the coin either way (strict scoping)
+            com.sparrowwallet.drongo.Coin taskCoin = fixedCoin != null ? fixedCoin : com.sparrowwallet.drongo.Coin.get();
+            if(firstCall) {
+                //A new connection attempt: known here, before the running, failed and disconnected events that can precede a connection
+                coin = taskCoin;
+            }
+            Task<FeeRatesUpdatedEvent> task = new Task<>() {
                 protected FeeRatesUpdatedEvent call() throws ServerException {
                     com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
                     try {
@@ -3810,6 +3944,14 @@ public class ElectrumServer {
                         }
 
                         if(Config.get().getServerType() == ServerType.BITCOIN_CORE) {
+                            //The app runs one bridge, to one node. A second coin set to its own node would otherwise be connected through the
+                            //bridge of the first, and be served another chain's data
+                            if(!claimCore(taskCoin)) {
+                                com.sparrowwallet.drongo.Coin holder = coreCoin;
+                                throw new ServerConfigException("The connection to your own node is in use" + (holder == null ? "" : " for " + holder.getCapitalizedName())
+                                        + ". Only one coin at a time can be connected to its own node.");
+                            }
+
                             boolean https = Config.get().getCoreServer() != null && Config.get().getCoreServer().getProtocol() == Protocol.HTTPS;
                             try {
                                 if(Config.get().isUseLegacyCoreWallet() && !https) {
@@ -3817,12 +3959,14 @@ public class ElectrumServer {
                                 }
                                 if(ElectrumServer.cormorant == null) {
                                     ElectrumServer.cormorant = new Cormorant(subscribe);
+                                    startedCormorant = true;
                                     ElectrumServer.coreElectrumServer = cormorant.start();
                                 }
                             } catch(CormorantBitcoindUnsupportedException e) {
                                 throw new ServerException(e.getMessage());
                             } catch(CormorantBitcoindException e) {
                                 ElectrumServer.cormorant = null;
+                                startedCormorant = false;
                                 if(https) {
                                     throw new ServerException("Upgrade " + com.sparrowwallet.drongo.Coin.get().getCoreName() + " to v24 or later to connect over https.");
                                 }
@@ -3886,9 +4030,11 @@ public class ElectrumServer {
 
                         if(firstCall) {
                             electrumServer.connect();
+                            //Registered by the connect above, and taken once: this is the connection the rest of this attempt sets up
+                            CoinConnection connection = conn();
 
                             //What the last server announced says nothing about this one, and is cleared before the thread that dispatches announcements exists
-                            tipReachedCheckpoints = false;
+                            connection.tipReachedCheckpoints = false;
                             //The reader lives exactly as long as this connection, which belongs to taskCoin
                             ReadRunnable readRunnable = new ReadRunnable();
                             reader = new Thread(() -> {
@@ -3900,30 +4046,31 @@ public class ElectrumServer {
                             reader.start();
 
                             //Start with simple RPC for maximum compatibility
-                            electrumServerRpc = new SimpleElectrumServerRpc();
+                            connection.electrumServerRpc = new SimpleElectrumServerRpc();
 
                             List<String> serverVersion = electrumServer.getServerVersion();
                             firstCall = false;
 
-                            serverCapability = getServerCapability(serverVersion);
-                            if(serverCapability.supportsBatching()) {
+                            connection.serverCapability = getServerCapability(serverVersion);
+                            if(connection.serverCapability.supportsBatching()) {
                                 log.debug("Upgrading to batched JSON-RPC");
-                                electrumServerRpc = new BatchedElectrumServerRpc(electrumServerRpc.getIdCounterValue(), serverCapability.getMaxTargetBlocks());
+                                connection.electrumServerRpc = new BatchedElectrumServerRpc(connection.electrumServerRpc.getIdCounterValue(), connection.serverCapability.getMaxTargetBlocks());
                             }
 
                             //This connection was configured from (and belongs to) the active coin's server settings
-                            connectedCoin = com.sparrowwallet.drongo.Coin.get();
+                            connection.connectedCoin = com.sparrowwallet.drongo.Coin.get();
+                            coin = com.sparrowwallet.drongo.Coin.get();
 
-                            if(serverCapability.supportsServerFeatures()) {
+                            if(connection.serverCapability.supportsServerFeatures()) {
                                 try {
                                     ServerFeatures features = electrumServer.getServerFeatures();
-                                    serverCapability.withServerFeatures(features);
+                                    connection.serverCapability.withServerFeatures(features);
                                 } catch(ElectrumServerRpcException e) {
                                     log.debug("Call to server.features failed for " + serverVersion, e);
                                 }
                             }
 
-                            if(isVerificationMandatory() && !serverCapability.supportsMerkleProofs()) {
+                            if(isVerificationMandatory() && !connection.serverCapability.supportsMerkleProofs()) {
                                 throw new ServerException("Server does not support transaction verification (blockchain.transaction.get_merkle)");
                             }
 
@@ -3942,8 +4089,8 @@ public class ElectrumServer {
                                     }
                                 }
                                 initializeTip(tip);
-                                subscribedScriptHashes.clear();
-                                latestRecent = null;
+                                connection.subscribedScriptHashes.clear();
+                                connection.latestRecent = null;
                             } else {
                                 tip = new BlockHeaderTip();
                             }
@@ -3959,7 +4106,7 @@ public class ElectrumServer {
                                 blockTargetFeeRates.computeIfPresent(blockTarget, (blocks, feeRate) -> feeRate < minimumRelayFeeRate ? minimumRelayFeeRate : feeRate);
                             }
 
-                            return new ConnectionEvent(serverVersion, banner, tip.height, tip.getBlockHeader(), blockTargetFeeRates, mempoolRateSizes, minimumRelayFeeRate);
+                            return new ConnectionEvent(serverVersion, banner, tip.height, tip.getBlockHeader(), blockTargetFeeRates, mempoolRateSizes, minimumRelayFeeRate, coin);
                         } else {
                             if(reader.isAlive()) {
                                 electrumServer.ping();
@@ -3971,7 +4118,7 @@ public class ElectrumServer {
                                     Set<MempoolRateSize> mempoolRateSizes = electrumServer.getMempoolRateSizes();
                                     Double nextBlockMedianFeeRate = electrumServer.getNextBlockMedianFeeRate();
                                     feeRatesRetrievedAt = System.currentTimeMillis();
-                                    return new FeeRatesUpdatedEvent(blockTargetFeeRates, mempoolRateSizes, nextBlockMedianFeeRate);
+                                    return new FeeRatesUpdatedEvent(blockTargetFeeRates, mempoolRateSizes, nextBlockMedianFeeRate, coin);
                                 }
                             } else {
                                 throw new ServerException("Connection to server lost");
@@ -3980,10 +4127,41 @@ public class ElectrumServer {
 
                         return null;
                     } finally {
+                        if(isCancelled()) {
+                            closeAfterCancel(this, taskCoin);
+                        }
                         com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
                 }
             };
+            currentTask = task;
+            return task;
+        }
+
+        /**
+         * A run that was cancelled while it was connecting can register and open its coin's connection after the cancel has closed it. Nothing
+         * else would close it then: the service has stopped, and the connection of one coin is no longer closed by opening another's. So the
+         * run closes it itself on its way out. Not where a later run of this service has started since, which has taken the connection over.
+         */
+        private void closeAfterCancel(Task<FeeRatesUpdatedEvent> task, com.sparrowwallet.drongo.Coin taskCoin) {
+            if(currentTask != task) {
+                return;
+            }
+
+            if(retired) {
+                forgetConnection(taskCoin);
+            } else {
+                try {
+                    ElectrumServer.closeConnection(taskCoin);
+                } catch(ServerException e) {
+                    log.debug("Error closing the connection of a cancelled attempt", e);
+                }
+            }
+
+            Thread readerThread = reader;
+            if(readerThread != null && readerThread.isAlive()) {
+                readerThread.interrupt();
+            }
         }
 
         /**
@@ -3999,12 +4177,14 @@ public class ElectrumServer {
             //would expose the user's IP and wallet addresses. Checked on every call: the proxy can be switched on or
             //off while connected, and the adapter is rebuilt when that changes.
             boolean proxyWanted = Config.get().isUseProxy() || AppServices.isTorRunning() || Config.get().requiresInternalTor();
+            //The state of this coin's connection as it stands, which before the first call of an attempt may not be registered yet
+            CoinConnection current = conn();
             if(proxyWanted && AppServices.getTorProxy() == null) {
-                esploraConnected = false;
+                current.esploraConnected = false;
                 throw new ServerConfigException("A proxy or Tor is enabled but not available, so the Esplora server is not contacted directly. Check the proxy in Server Settings.");
             }
-            if(!firstCall && electrumServerRpc instanceof EsploraServerRpc current && (current.isProxied() != proxyWanted
-                    || (proxyWanted && (esploraHttpClient == null || !java.util.Objects.equals(esploraHttpClient.getTorProxy(), AppServices.getTorProxy()))))) {
+            if(!firstCall && current.electrumServerRpc instanceof EsploraServerRpc esploraRpc && (esploraRpc.isProxied() != proxyWanted
+                    || (proxyWanted && (current.esploraHttpClient == null || !java.util.Objects.equals(current.esploraHttpClient.getTorProxy(), AppServices.getTorProxy()))))) {
                 firstCall = true;
             }
 
@@ -4015,20 +4195,24 @@ public class ElectrumServer {
                 if(proxyWanted && server.getUrl().startsWith("http://") && !server.isOnionAddress()) {
                     throw new ServerConfigException("This Esplora server uses plain http, which is not safe through a proxy or Tor. Use an https or .onion server.");
                 }
-                replaceEsploraHttpClient(proxyWanted ? new HttpClientService(AppServices.getTorProxy(), 30_000) : null);
-                electrumServerRpc = new EsploraServerRpc(server.getUrl(), esploraHttpClient);
-                List<String> serverVersion = electrumServerRpc.getServerVersion(null, "Sparrow", SUPPORTED_VERSIONS);
-                serverCapability = getServerCapability(serverVersion);
+                //Registered here, once the settings are known to be usable and before anything is recorded on it: Esplora opens no transport,
+                //which is where an Electrum connection is registered
+                CoinConnection connection = openConnection(com.sparrowwallet.drongo.Coin.get());
+                replaceEsploraHttpClient(connection, proxyWanted ? new HttpClientService(AppServices.getTorProxy(), 30_000) : null);
+                connection.electrumServerRpc = new EsploraServerRpc(server.getUrl(), connection.esploraHttpClient);
+                List<String> serverVersion = connection.electrumServerRpc.getServerVersion(null, "Sparrow", SUPPORTED_VERSIONS);
+                connection.serverCapability = getServerCapability(serverVersion);
 
                 //This connection was configured from (and belongs to) the active coin's server settings
-                connectedCoin = com.sparrowwallet.drongo.Coin.get();
-                esploraConnected = true;
+                connection.connectedCoin = com.sparrowwallet.drongo.Coin.get();
+                coin = com.sparrowwallet.drongo.Coin.get();
+                connection.esploraConnected = true;
                 firstCall = false;
 
                 BlockHeaderTip tip = electrumServer.subscribeBlockHeaders();
                 esploraTipHeight = tip.height;
                 if(subscribe) {
-                    subscribedScriptHashes.clear();
+                    connection.subscribedScriptHashes.clear();
                 }
 
                 Map<Integer, Double> blockTargetFeeRates = electrumServer.getFeeEstimates(AppServices.TARGET_BLOCKS_RANGE, true);
@@ -4040,24 +4224,28 @@ public class ElectrumServer {
                     blockTargetFeeRates.computeIfPresent(blockTarget, (blocks, feeRate) -> feeRate < minimumRelayFeeRate ? minimumRelayFeeRate : feeRate);
                 }
 
-                return new ConnectionEvent(serverVersion, electrumServerRpc.getServerBanner(null), tip.height, tip.getBlockHeader(), blockTargetFeeRates, mempoolRateSizes, minimumRelayFeeRate);
+                return new ConnectionEvent(serverVersion, connection.electrumServerRpc.getServerBanner(null), tip.height, tip.getBlockHeader(), blockTargetFeeRates, mempoolRateSizes, minimumRelayFeeRate, coin);
             } else {
                 //Poll: a tip height increase is the new-block signal
                 BlockHeaderTip tip = electrumServer.subscribeBlockHeaders();
                 if(tip.height > esploraTipHeight) {
                     esploraTipHeight = tip.height;
                     if(subscribe) {
-                        Platform.runLater(() -> EventManager.get().post(new NewBlockEvent(tip.height, tip.getBlockHeader())));
+                        //Read here, not when the event is posted: the service may have started for another coin by then
+                        com.sparrowwallet.drongo.Coin tipCoin = coin;
+                        Platform.runLater(() -> EventManager.get().post(new NewBlockEvent(tip.height, tip.getBlockHeader(), tipCoin)));
                     }
                 }
 
                 long elapsed = System.currentTimeMillis() - feeRatesRetrievedAt;
-                if(elapsed > FEE_RATES_PERIOD) {
+                //A server that allows few requests is asked for its fee estimates less often, which leaves the requests to the wallets
+                boolean limited = conn().electrumServerRpc instanceof EsploraServerRpc limitedRpc && limitedRpc.isLimited();
+                if(elapsed > (limited ? LIMITED_FEE_RATES_PERIOD : FEE_RATES_PERIOD)) {
                     Map<Integer, Double> blockTargetFeeRates = electrumServer.getFeeEstimates(AppServices.TARGET_BLOCKS_RANGE, false);
                     Set<MempoolRateSize> mempoolRateSizes = electrumServer.getMempoolRateSizes();
                     Double nextBlockMedianFeeRate = electrumServer.getNextBlockMedianFeeRate();
                     feeRatesRetrievedAt = System.currentTimeMillis();
-                    return new FeeRatesUpdatedEvent(blockTargetFeeRates, mempoolRateSizes, nextBlockMedianFeeRate);
+                    return new FeeRatesUpdatedEvent(blockTargetFeeRates, mempoolRateSizes, nextBlockMedianFeeRate, coin);
                 }
 
                 return null;
@@ -4065,9 +4253,9 @@ public class ElectrumServer {
         }
 
         private void checkTipStaleness() {
-            if(subscribe && Network.get() == Network.MAINNET && lastTipReceivedAt > 0 && !staleTipWarned && System.currentTimeMillis() - lastTipReceivedAt > STALE_TIP_WARNING_AGE_MILLIS) {
-                staleTipWarned = true;
-                long hours = (System.currentTimeMillis() - lastTipReceivedAt) / (60 * 60 * 1000);
+            if(subscribe && Network.get() == Network.MAINNET && conn().lastTipReceivedAt > 0 && !conn().staleTipWarned && System.currentTimeMillis() - conn().lastTipReceivedAt > STALE_TIP_WARNING_AGE_MILLIS) {
+                conn().staleTipWarned = true;
+                long hours = (System.currentTimeMillis() - conn().lastTipReceivedAt) / (60 * 60 * 1000);
                 String warning = "Warning: The connected server has not announced a new block for over " + hours + " hours, so its chain view may be stale";
                 log.warn(warning);
                 Platform.runLater(() -> EventManager.get().post(new StatusEvent(warning, 120)));
@@ -4076,7 +4264,7 @@ public class ElectrumServer {
 
         public void closeConnection() {
             try {
-                closeActiveConnection();
+                closeOwnConnection();
                 shutdown();
                 firstCall = true;
             } catch (ServerException e) {
@@ -4084,16 +4272,31 @@ public class ElectrumServer {
             }
         }
 
+        //Only the connection of this service's coin: the other coins have services and connections of their own, which this one leaves open.
+        //Before the first attempt there is no coin, and nothing this service could have opened
+        private void closeOwnConnection() throws ServerException {
+            com.sparrowwallet.drongo.Coin serviceCoin = coin;
+            if(serviceCoin != null) {
+                ElectrumServer.closeConnection(serviceCoin);
+            }
+        }
+
+        //The type of server this service connects to, read under its own coin. The questions below are asked on the application thread, where
+        //the coin in front is often another, and its server type is not this connection's
+        private ServerType serverType() {
+            return AppServices.getServerType(coin);
+        }
+
         public boolean isConnecting() {
-            return isRunning() && firstCall && !shutdown && (Config.get().getServerType() != ServerType.BITCOIN_CORE || (cormorant != null && !cormorant.isRunning()) || (bwt.isRunning() && !bwt.isReady()));
+            return isRunning() && firstCall && !shutdown && (serverType() != ServerType.BITCOIN_CORE || (cormorant != null && !cormorant.isRunning()) || (bwt.isRunning() && !bwt.isReady()));
         }
 
         public boolean isConnectionRunning() {
-            return isRunning() && (Config.get().getServerType() != ServerType.BITCOIN_CORE || bwt.isRunning());
+            return isRunning() && (serverType() != ServerType.BITCOIN_CORE || bwt.isRunning());
         }
 
         public boolean isConnected() {
-            return isRunning() && !firstCall && (Config.get().getServerType() != ServerType.BITCOIN_CORE || (cormorant != null && cormorant.isRunning()) || (bwt.isRunning() && bwt.isReady()));
+            return isRunning() && !firstCall && (serverType() != ServerType.BITCOIN_CORE || (cormorant != null && cormorant.isRunning()) || (bwt.isRunning() && bwt.isReady()));
         }
 
         public boolean isShutdown() {
@@ -4103,7 +4306,7 @@ public class ElectrumServer {
         @Override
         public boolean cancel() {
             try {
-                closeActiveConnection();
+                closeOwnConnection();
                 shutdown();
             } catch (ServerException e) {
                 log.error("Error closing connection", e);
@@ -4112,24 +4315,46 @@ public class ElectrumServer {
             return super.cancel();
         }
 
+        /**
+         * Cancels this service for good, for a coin that is no longer to be connected: its connection is closed, and what was learned from
+         * its server is forgotten with it. The service is not started again.
+         */
+        public boolean retire() {
+            retired = true;
+            boolean cancelled = cancel();
+            com.sparrowwallet.drongo.Coin serviceCoin = coin;
+            if(serviceCoin != null) {
+                forgetConnection(serviceCoin);
+            }
+
+            return cancelled;
+        }
+
         private void shutdown() {
             shutdown = true;
+            //The coin of the connection being closed, read here: the connected coin of its connection is already cleared, and by the time the event is
+            //posted this service may have started for another coin
+            com.sparrowwallet.drongo.Coin closedCoin = coin;
             if(reader != null && reader.isAlive()) {
                 reader.interrupt();
             }
 
-            if(ElectrumServer.cormorant != null) {
+            //Only by the service that started it: the bridge is one coin's, and the service of another coin closing must leave it running
+            if(startedCormorant && ElectrumServer.cormorant != null) {
                 ElectrumServer.cormorant.stop();
                 ElectrumServer.cormorant = null;
                 ElectrumServer.coreElectrumServer = null;
+                startedCormorant = false;
             }
+            //Where this service's coin had the connection to its own node, another coin may now take it
+            releaseCore(closedCoin);
 
-            if(Config.get().getServerType() == ServerType.BITCOIN_CORE && bwt.isRunning()) {
+            if(serverType() == ServerType.BITCOIN_CORE && bwt.isRunning()) {
                 Bwt.DisconnectionService disconnectionService = bwt.getDisconnectionService();
                 disconnectionService.setOnSucceeded(workerStateEvent -> {
                     ElectrumServer.coreElectrumServer = null;
                     if(subscribe) {
-                        EventManager.get().post(new BwtShutdownEvent());
+                        EventManager.get().post(new BwtShutdownEvent(closedCoin));
                     }
                 });
                 disconnectionService.setOnFailed(workerStateEvent -> {
@@ -4137,7 +4362,7 @@ public class ElectrumServer {
                 });
                 disconnectionService.start();
             } else if(subscribe) {
-                Platform.runLater(() -> EventManager.get().post(new DisconnectionEvent()));
+                Platform.runLater(() -> EventManager.get().post(new DisconnectionEvent(closedCoin)));
             }
         }
 
@@ -4184,14 +4409,56 @@ public class ElectrumServer {
 
         @Subscribe
         public void mempoolEntriesInitialized(MempoolEntriesInitializedEvent event) throws ServerException {
-            ElectrumServer electrumServer = new ElectrumServer();
-            Set<MempoolRateSize> mempoolRateSizes = electrumServer.getMempoolRateSizes();
-            EventManager.get().post(new MempoolRateSizesUpdatedEvent(mempoolRateSizes));
+            //Handled on the thread that posted it, which has no scope of its own: this is asked of the connection this service made
+            com.sparrowwallet.drongo.Coin serviceCoin = coin;
+            if(serviceCoin == null) {
+                return;
+            }
+
+            //The event is the bridge's and names no coin, and every connection service hears it. Only the one whose coin the bridge serves asks
+            if(cormorantFor(serviceCoin) == null) {
+                return;
+            }
+
+            Set<MempoolRateSize> mempoolRateSizes;
+            com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(serviceCoin);
+            try {
+                ElectrumServer electrumServer = new ElectrumServer();
+                mempoolRateSizes = electrumServer.getMempoolRateSizes();
+            } finally {
+                com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+            }
+
+            //Posted outside the scope, so that what handles it on this thread runs as it did before
+            EventManager.get().post(new MempoolRateSizesUpdatedEvent(mempoolRateSizes, serviceCoin));
         }
 
         @Subscribe
         public void walletNodeHistoryChanged(WalletNodeHistoryChangedEvent event) {
-            String status = broadcastRecent.remove(event.getScriptHash());
+            //Handled on the thread that posted it, usually the application thread, where the focused coin need not be this connection's. Before
+            //the first connection there is nothing a history change could concern
+            com.sparrowwallet.drongo.Coin serviceCoin = coin;
+            if(serviceCoin == null) {
+                return;
+            }
+
+            //Every connection service hears the event, and a script hash is the same on each of these chains: the change another coin's server
+            //reported must not be taken for one on this connection. An event that names no coin is not known to be this connection's either
+            if(!isOwnHistoryChange(event.getCoin(), serviceCoin)) {
+                return;
+            }
+
+            com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(serviceCoin);
+            try {
+                historyChanged(event, serviceCoin);
+            } finally {
+                com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+            }
+        }
+
+        private void historyChanged(WalletNodeHistoryChangedEvent event, com.sparrowwallet.drongo.Coin serviceCoin) {
+            CoinConnection connection = conn();
+            String status = connection.broadcastRecent.remove(event.getScriptHash());
             if(status != null && status.equals(event.getStatus())) {
                 Map<String, String> subscribeScriptHashes = new HashMap<>();
                 Random random = new Random();
@@ -4200,14 +4467,18 @@ public class ElectrumServer {
                     byte[] randomScriptHashBytes = new byte[32];
                     random.nextBytes(randomScriptHashBytes);
                     String randomScriptHash = Utils.bytesToHex(randomScriptHashBytes);
-                    if(!subscribedScriptHashes.containsKey(randomScriptHash)) {
+                    if(!connection.subscribedScriptHashes.containsKey(randomScriptHash)) {
                         subscribeScriptHashes.put("m/" + subscribeScriptHashes.size(), randomScriptHash);
                     }
                 }
 
                 try {
-                    electrumServerRpc.subscribeScriptHashes(transport, null, subscribeScriptHashes);
-                    subscribeScriptHashes.values().forEach(scriptHash -> subscribedRecent.put(scriptHash, AppServices.getCurrentBlockHeight()));
+                    connection.electrumServerRpc.subscribeScriptHashes(connection.transport, null, subscribeScriptHashes);
+                    //The tip of this connection's chain, not of the tab in front, which may be a coin with no tip yet
+                    Integer currentHeight = AppServices.getCurrentBlockHeight(serviceCoin);
+                    if(currentHeight != null) {
+                        subscribeScriptHashes.values().forEach(scriptHash -> connection.subscribedRecent.put(scriptHash, currentHeight));
+                    }
                 } catch(ElectrumServerRpcException e) {
                     log.debug("Error subscribing to recent mempool transaction outputs", e);
                 }
@@ -4215,13 +4486,18 @@ public class ElectrumServer {
 
             BlockTransactionHash reference = getProofReference(event);
             if(reference != null) {
-                TransactionProofService transactionProofService = new TransactionProofService(reference);
+                TransactionProofService transactionProofService = new TransactionProofService(reference, serviceCoin);
                 transactionProofService.start();
             }
         }
 
+        /** Whether a history change is one of this service's connection: only where the event names this service's coin */
+        static boolean isOwnHistoryChange(com.sparrowwallet.drongo.Coin eventCoin, com.sparrowwallet.drongo.Coin serviceCoin) {
+            return eventCoin != null && eventCoin == serviceCoin;
+        }
+
         static BlockTransactionHash getProofReference(WalletNodeHistoryChangedEvent event) {
-            BlockTransaction blkTx = confirmingRecent.get(event.getScriptHash());
+            BlockTransaction blkTx = conn().confirmingRecent.get(event.getScriptHash());
             Integer currentHeight = AppServices.getCurrentBlockHeight();
             if(blkTx == null || currentHeight == null || !isVerifyingTransactions()) {
                 return null;
@@ -4232,7 +4508,7 @@ public class ElectrumServer {
                 return null;
             }
 
-            confirmingRecent.remove(event.getScriptHash());
+            conn().confirmingRecent.remove(event.getScriptHash());
             return new BlockTransaction(blkTx.getHash(), currentHeight, null, blkTx.getFee(), null);
         }
     }
@@ -4248,32 +4524,76 @@ public class ElectrumServer {
         //The pair from the event that last restarted this service: the height and the header of one announcement, never of two
         private volatile ChainTip announcedTip;
 
+        //The coin of the event announcedTip was taken from. The handlers below write both on the application thread, and the coin is only read
+        //there, after the tip is seen to be the same announcement, so it is never the coin of a later one
+        private volatile com.sparrowwallet.drongo.Coin announcedCoin;
+
         //The announcement whose run last failed, so that one still unsubstantiated when its retry fails too is refused rather than retried indefinitely.
         //Held as the tip rather than a count, since a run cancelled by a later announcement can still fail after it and would spend that one's retry
         private volatile ChainTip failedTip;
 
+        //The coin whose connection this service syncs the headers of, or null for every coin's. Each connected coin has its own: the tip of one
+        //chain restarting the sync of another would cancel a run that was still fetching, and the store would never catch up
+        private final com.sparrowwallet.drongo.Coin coin;
+
+        public HeaderSyncService() {
+            this(null);
+        }
+
+        public HeaderSyncService(com.sparrowwallet.drongo.Coin coin) {
+            this.coin = coin;
+        }
+
+        /** Whether an event of the given coin's connection is this service's to act on. One that names no coin is, as it was before events named one */
+        static boolean isOwnEvent(com.sparrowwallet.drongo.Coin serviceCoin, com.sparrowwallet.drongo.Coin eventCoin) {
+            return serviceCoin == null || eventCoin == null || serviceCoin == eventCoin;
+        }
+
+        //Whether the coin of an event verifies its transactions, asked under that coin: the handlers run on the application thread, where the
+        //coin in front may be another with another server
+        private static boolean isVerifying(com.sparrowwallet.drongo.Coin eventCoin) {
+            if(eventCoin == null) {
+                return isVerifyingTransactions();
+            }
+
+            com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(eventCoin);
+            try {
+                return isVerifyingTransactions();
+            } finally {
+                com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+            }
+        }
+
         @Override
         protected Task<Void> createTask() {
+            //createTask runs on the application thread, where the handlers below write the tip and its coin together, so these are one announcement.
+            //The run is scoped to that coin: the headers are fetched from, and stored for, the connection the tip was announced on
+            ChainTip tip = announcedTip;
+            com.sparrowwallet.drongo.Coin tipCoin = announcedCoin;
             return new Task<>() {
                 @Override
                 protected Void call() throws Exception {
-                    ChainTip tip = announcedTip;
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(tipCoin);
                     try {
-                        syncAnnouncedHeaders(tip);
-                    } catch(VerificationException | UnsupportedMethodException e) {
-                        refuseAnnouncedTip(tip, e);
-                    } catch(ServerException | ElectrumServerRpcException e) {
-                        //A failed call says nothing about the chain on its own, but a server answering every request for these headers with an error
-                        //has not substantiated the tip any more than one serving the wrong headers
-                        if(!tip.isSameBlock(failedTip) || !isConnected()) {
-                            failedTip = tip;
-                            throw e;
+                        try {
+                            syncAnnouncedHeaders(tip);
+                        } catch(VerificationException | UnsupportedMethodException e) {
+                            refuseAnnouncedTip(tip, e);
+                        } catch(ServerException | ElectrumServerRpcException e) {
+                            //A failed call says nothing about the chain on its own, but a server answering every request for these headers with an error
+                            //has not substantiated the tip any more than one serving the wrong headers
+                            if(!tip.isSameBlock(failedTip) || !isConnected()) {
+                                failedTip = tip;
+                                throw e;
+                            }
+
+                            refuseAnnouncedTip(tip, e);
                         }
 
-                        refuseAnnouncedTip(tip, e);
+                        return null;
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
-
-                    return null;
                 }
             };
         }
@@ -4286,6 +4606,8 @@ public class ElectrumServer {
          */
         private void refuseAnnouncedTip(ChainTip tip, Exception e) throws ServerException {
             ChainTip storeTip = getStoreTip();
+            //Taken on this thread, which is scoped to the coin of the tip: the warning below is raised from the application thread
+            CoinConnection connection = conn();
             Platform.runLater(() -> {
                 //A run overtaken by a later announcement has nothing left to correct
                 if(!tip.isSameBlock(announcedTip)) {
@@ -4293,9 +4615,10 @@ public class ElectrumServer {
                 }
 
                 if(storeTip.header() != null) {
-                    EventManager.get().post(new NewBlockEvent(storeTip.height(), storeTip.header()));
+                    //The store tip is of the chain the refused tip was announced on
+                    EventManager.get().post(new NewBlockEvent(storeTip.height(), storeTip.header(), announcedCoin));
                 }
-                warnInvalidTip("Could not verify the block header chain to the tip announced at height " + tip.height() + ": " + e.getMessage());
+                warnInvalidTip(connection, "Could not verify the block header chain to the tip announced at height " + tip.height() + ": " + e.getMessage());
             });
         }
 
@@ -4320,36 +4643,41 @@ public class ElectrumServer {
                     throw e;
                 } else {
                     log.warn("Server does not support " + e.getMethod() + ", disabling transaction verification for this session");
-                    serverCapability.withMerkleProofs(false);
+                    conn().serverCapability.withMerkleProofs(false);
                 }
             }
         }
 
         @Subscribe
         public void connected(ConnectionEvent event) {
-            if(!isVerifyingTransactions()) {
+            if(!isOwnEvent(coin, event.getCoin()) || !isVerifying(event.getCoin())) {
                 return;
             }
 
             announcedTip = new ChainTip(event.getBlockHeight(), event.getBlockHeader());
+            announcedCoin = event.getCoin();
             restart();
         }
 
         @Subscribe
         public void newBlock(NewBlockEvent event) {
-            if(!isVerifyingTransactions()) {
+            if(!isOwnEvent(coin, event.getCoin()) || !isVerifying(event.getCoin())) {
                 return;
             }
 
             //A header that extends the store, one that leaves a gap, and one that conflicts with it are all handled by the sync itself, which appends
             //an extending header without fetching anything, so there is nothing to classify here
             announcedTip = new ChainTip(event.getHeight(), event.getBlockHeader());
+            announcedCoin = event.getCoin();
             restart();
         }
 
         @Subscribe
         public void disconnection(DisconnectionEvent event) {
-            cancel();
+            //Only the disconnection of this service's own coin: another coin's leaves this connection, and its sync, as they are
+            if(isOwnEvent(coin, event.getCoin())) {
+                cancel();
+            }
         }
     }
 
@@ -4364,12 +4692,6 @@ public class ElectrumServer {
                 log.debug("Read thread terminated", e);
             }
         }
-    }
-
-    private static class WalletSyncLock {
-        public boolean scriptHashesInitialized;
-        public boolean storedProofsChecked;
-        public Integer storedProofsFromHeight;
     }
 
     public static class TransactionHistoryService extends Service<Boolean> {
@@ -4402,8 +4724,9 @@ public class ElectrumServer {
                             return false;
                         }
 
-                        if(ElectrumServer.cormorant != null) {
-                            if(!ElectrumServer.cormorant.checkWalletImport(mainWallet)) {
+                        Cormorant bridge = cormorantFor(mainWallet.getCoin());
+                        if(bridge != null) {
+                            if(!bridge.checkWalletImport(mainWallet)) {
                                 return true;
                             }
                         }
@@ -4441,6 +4764,16 @@ public class ElectrumServer {
             return new Task<>() {
                 @Override
                 protected Boolean call() throws ServerException {
+                    //Scoped to the wallet's coin: the subscription is held on, and the history fetched from, that coin's connection
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(wallet.getCoin());
+                    try {
+                        return scan();
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+                    }
+                }
+
+                private Boolean scan() throws ServerException {
                     boolean acquired = shouldHold || !ElectrumServer.hasSilentPaymentsCache(scanAddress);
                     if(acquired) {
                         ElectrumServer.holdSilentPaymentSubscription(wallet, scanAddress, neededStart);
@@ -4489,16 +4822,23 @@ public class ElectrumServer {
 
         @Override
         protected Task<Boolean> createTask() {
+            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it (strict scoping)
+            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
             return new Task<>() {
                 @Override
                 protected Boolean call() throws ServerException {
-                    if(ElectrumServer.hasSilentPaymentsCache(scanAddress)) {
-                        return false;
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
+                    try {
+                        if(ElectrumServer.hasSilentPaymentsCache(scanAddress)) {
+                            return false;
+                        }
+                        String scanPrivHex = Utils.bytesToHex(scanAddress.getScanKey().getPrivKeyBytes());
+                        String spendPubHex = Utils.bytesToHex(scanAddress.getSpendKey().getPubKey(true));
+                        conn().electrumServerRpc.unsubscribeSilentPayments(getTransport(), scanPrivHex, spendPubHex);
+                        return true;
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
-                    String scanPrivHex = Utils.bytesToHex(scanAddress.getScanKey().getPrivKeyBytes());
-                    String spendPubHex = Utils.bytesToHex(scanAddress.getSpendKey().getPubKey(true));
-                    electrumServerRpc.unsubscribeSilentPayments(getTransport(), scanPrivHex, spendPubHex);
-                    return true;
                 }
             };
         }
@@ -4553,8 +4893,9 @@ public class ElectrumServer {
                             return Collections.emptySet();
                         }
 
-                        if(ElectrumServer.cormorant != null) {
-                            if(!ElectrumServer.cormorant.checkWalletImport(wallet)) {
+                        Cormorant bridge = cormorantFor(wallet.getCoin());
+                        if(bridge != null) {
+                            if(!bridge.checkWalletImport(wallet)) {
                                 return Collections.emptySet();
                             }
                         }
@@ -4601,8 +4942,8 @@ public class ElectrumServer {
                     try {
                         Map<Sha256Hash, BlockTransaction> transactionMap = new HashMap<>();
                         for(Sha256Hash ref : references) {
-                            if(retrievedTransactions.containsKey(ref)) {
-                                transactionMap.put(ref, retrievedTransactions.get(ref));
+                            if(conn().retrievedTransactions.containsKey(ref)) {
+                                transactionMap.put(ref, conn().retrievedTransactions.get(ref));
                             }
                         }
 
@@ -4617,7 +4958,7 @@ public class ElectrumServer {
                             for(Map.Entry<Sha256Hash, BlockTransaction> fetchedEntry : fetchedTransactions.entrySet()) {
                                 if(fetchedEntry.getValue() != null && !Sha256Hash.ZERO_HASH.equals(fetchedEntry.getValue().getBlockHash()) &&
                                         AppServices.getCurrentBlockHeight() != null && fetchedEntry.getValue().getConfirmations(AppServices.getCurrentBlockHeight()) >= BlockTransactionHash.BLOCKS_TO_CONFIRM) {
-                                    retrievedTransactions.put(fetchedEntry.getKey(), fetchedEntry.getValue());
+                                    conn().retrievedTransactions.put(fetchedEntry.getKey(), fetchedEntry.getValue());
                                 }
                             }
                         }
@@ -4730,9 +5071,12 @@ public class ElectrumServer {
 
     public static class TransactionProofService extends Service<Map<String, TransactionMerkleProof>> {
         private final BlockTransactionHash reference;
+        //The coin of the connection the transaction was seen on, which is the one asked for its proof
+        private final com.sparrowwallet.drongo.Coin coin;
 
-        public TransactionProofService(BlockTransactionHash reference) {
+        public TransactionProofService(BlockTransactionHash reference, com.sparrowwallet.drongo.Coin coin) {
             this.reference = reference;
+            this.coin = coin;
         }
 
         @Override
@@ -4740,13 +5084,16 @@ public class ElectrumServer {
             return new Task<>() {
                 @Override
                 protected Map<String, TransactionMerkleProof> call() {
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(coin);
                     try {
                         //A task running after the connection closed has no transport to fetch with
                         if(isConnected()) {
-                            return electrumServerRpc.getTransactionMerkleProofs(getTransport(), null, List.of(reference));
+                            return conn().electrumServerRpc.getTransactionMerkleProofs(getTransport(), null, List.of(reference));
                         }
                     } catch(Exception e) {
                         log.debug("Error retrieving proof for transaction", e);
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
 
                     return Collections.emptyMap();
@@ -4773,15 +5120,22 @@ public class ElectrumServer {
 
         @Override
         protected Task<BlockHeader> createTask() {
+            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it (strict scoping)
+            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
             return new Task<>() {
                 @Override
                 protected BlockHeader call() throws ServerException {
-                    //A task running after the connection closed has no transport to fetch with
-                    if(!isConnected()) {
-                        throw new ServerException("Not connected");
-                    }
+                    com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
+                    try {
+                        //A task running after the connection closed has no transport to fetch with
+                        if(!isConnected()) {
+                            throw new ServerException("Not connected");
+                        }
 
-                    return new ElectrumServer().getProvenHeader(txid, height);
+                        return new ElectrumServer().getProvenHeader(txid, height);
+                    } finally {
+                        com.sparrowwallet.drongo.Coin.endScope(previousCoin);
+                    }
                 }
             };
         }
@@ -4815,10 +5169,21 @@ public class ElectrumServer {
     }
 
     public static class FeeRatesService extends Service<FeeRatesUpdatedEvent> {
+        //The coin whose rates are fetched, over its own connection. Null for the focused coin
+        private final com.sparrowwallet.drongo.Coin coin;
+
+        public FeeRatesService() {
+            this(null);
+        }
+
+        public FeeRatesService(com.sparrowwallet.drongo.Coin coin) {
+            this.coin = coin;
+        }
+
         @Override
         protected Task<FeeRatesUpdatedEvent> createTask() {
-            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it (strict scoping)
-            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
+            //createTask runs on the FX thread: where no coin was given, capture the focused coin here and scope the worker to it (strict scoping)
+            com.sparrowwallet.drongo.Coin taskCoin = coin != null ? coin : com.sparrowwallet.drongo.Coin.get();
             return new Task<>() {
                 protected FeeRatesUpdatedEvent call() throws ServerException {
                     com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
@@ -4826,7 +5191,7 @@ public class ElectrumServer {
                         ElectrumServer electrumServer = new ElectrumServer();
                         Map<Integer, Double> blockTargetFeeRates = electrumServer.getFeeEstimates(AppServices.TARGET_BLOCKS_RANGE, false);
                         Double nextBlockMedianFeeRate = electrumServer.getNextBlockMedianFeeRate();
-                        return new FeeRatesUpdatedEvent(blockTargetFeeRates, null, nextBlockMedianFeeRate);
+                        return new FeeRatesUpdatedEvent(blockTargetFeeRates, null, nextBlockMedianFeeRate, taskCoin);
                     } finally {
                         com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
@@ -4838,14 +5203,22 @@ public class ElectrumServer {
     public static class BlockSummaryService extends Service<BlockSummaryEvent> {
         private final List<NewBlockEvent> newBlockEvents;
 
+        //The coin whose blocks are summarised, over its own connection. Null for the focused coin
+        private final com.sparrowwallet.drongo.Coin coin;
+
         public BlockSummaryService(List<NewBlockEvent> newBlockEvents) {
+            this(null, newBlockEvents);
+        }
+
+        public BlockSummaryService(com.sparrowwallet.drongo.Coin coin, List<NewBlockEvent> newBlockEvents) {
+            this.coin = coin;
             this.newBlockEvents = newBlockEvents;
         }
 
         @Override
         protected Task<BlockSummaryEvent> createTask() {
-            //createTask runs on the FX thread: capture the focused coin here and scope the worker to it (strict scoping)
-            com.sparrowwallet.drongo.Coin taskCoin = com.sparrowwallet.drongo.Coin.get();
+            //createTask runs on the FX thread: where no coin was given, capture the focused coin here and scope the worker to it (strict scoping)
+            com.sparrowwallet.drongo.Coin taskCoin = coin != null ? coin : com.sparrowwallet.drongo.Coin.get();
             return new Task<>() {
                 protected BlockSummaryEvent call() throws ServerException {
                     com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
@@ -4887,7 +5260,7 @@ public class ElectrumServer {
                         if(!isBlockstorm(totalBlocks)) {
                             nextBlockMedianFeeRate = electrumServer.getNextBlockMedianFeeRate();
                         }
-                        return new BlockSummaryEvent(blockSummaryMap, nextBlockMedianFeeRate);
+                        return new BlockSummaryEvent(blockSummaryMap, nextBlockMedianFeeRate, taskCoin);
                     } finally {
                         com.sparrowwallet.drongo.Coin.endScope(previousCoin);
                     }
@@ -4900,15 +5273,15 @@ public class ElectrumServer {
         }
 
         private void subscribeRecent(ElectrumServer electrumServer, int currentHeight) {
-            Set<String> unsubscribeScriptHashes = subscribedRecent.entrySet().stream().filter(entry -> entry.getValue() == null || entry.getValue() <= currentHeight - 3)
+            Set<String> unsubscribeScriptHashes = conn().subscribedRecent.entrySet().stream().filter(entry -> entry.getValue() == null || entry.getValue() <= currentHeight - 3)
                     .map(Map.Entry::getKey).collect(Collectors.toSet());
-            unsubscribeScriptHashes.removeIf(subscribedScriptHashes::containsKey);
-            if(!unsubscribeScriptHashes.isEmpty() && serverCapability.supportsUnsubscribe()) {
-                electrumServerRpc.unsubscribeScriptHashes(transport, unsubscribeScriptHashes);
+            unsubscribeScriptHashes.removeIf(conn().subscribedScriptHashes::containsKey);
+            if(!unsubscribeScriptHashes.isEmpty() && conn().serverCapability.supportsUnsubscribe()) {
+                conn().electrumServerRpc.unsubscribeScriptHashes(conn().transport, unsubscribeScriptHashes);
             }
-            subscribedRecent.keySet().removeAll(unsubscribeScriptHashes);
-            broadcastRecent.keySet().removeAll(unsubscribeScriptHashes);
-            confirmingRecent.keySet().removeAll(unsubscribeScriptHashes);
+            conn().subscribedRecent.keySet().removeAll(unsubscribeScriptHashes);
+            conn().broadcastRecent.keySet().removeAll(unsubscribeScriptHashes);
+            conn().confirmingRecent.keySet().removeAll(unsubscribeScriptHashes);
 
             Map<String, String> subscribeScriptHashes = new HashMap<>();
             Map<String, BlockTransaction> confirming = new HashMap<>();
@@ -4917,7 +5290,7 @@ public class ElectrumServer {
                 for(int i = 0; i < blkTx.getTransaction().getOutputs().size(); i++) {
                     TransactionOutput txOutput = blkTx.getTransaction().getOutputs().get(i);
                     String scriptHash = getScriptHash(txOutput);
-                    if(!subscribedScriptHashes.containsKey(scriptHash)) {
+                    if(!conn().subscribedScriptHashes.containsKey(scriptHash)) {
                         subscribeScriptHashes.put("m/" + subscribeScriptHashes.size(), scriptHash);
                         confirming.put(scriptHash, blkTx);
                     }
@@ -4934,28 +5307,29 @@ public class ElectrumServer {
                     byte[] randomScriptHashBytes = new byte[32];
                     random.nextBytes(randomScriptHashBytes);
                     String randomScriptHash = Utils.bytesToHex(randomScriptHashBytes);
-                    if(!subscribedScriptHashes.containsKey(randomScriptHash)) {
+                    if(!conn().subscribedScriptHashes.containsKey(randomScriptHash)) {
                         subscribeScriptHashes.put("m/" + subscribeScriptHashes.size(), randomScriptHash);
                     }
                 }
 
                 try {
-                    electrumServerRpc.subscribeScriptHashes(transport, null, subscribeScriptHashes);
-                    subscribeScriptHashes.values().forEach(scriptHash -> subscribedRecent.put(scriptHash, currentHeight));
-                    confirmingRecent.putAll(confirming);
+                    conn().electrumServerRpc.subscribeScriptHashes(conn().transport, null, subscribeScriptHashes);
+                    subscribeScriptHashes.values().forEach(scriptHash -> conn().subscribedRecent.put(scriptHash, currentHeight));
+                    conn().confirmingRecent.putAll(confirming);
                 } catch(ElectrumServerRpcException e) {
                     log.debug("Error subscribing to recent mempool transactions", e);
                 }
             }
 
-            latestRecentCoin = com.sparrowwallet.drongo.Coin.get();
-            latestRecent = new RecentTransactions(currentHeight, System.currentTimeMillis(), recentTransactions);
+            //The coin whose connection fetched these, which is the coin of this task
+            com.sparrowwallet.drongo.Coin recentCoin = com.sparrowwallet.drongo.Coin.get();
+            conn().latestRecent = new RecentTransactions(currentHeight, System.currentTimeMillis(), recentTransactions);
             if(!recentTransactions.isEmpty()) {
-                broadcastRecent(electrumServer);
+                broadcastRecent(electrumServer, recentCoin);
             }
         }
 
-        private void broadcastRecent(ElectrumServer electrumServer) {
+        private void broadcastRecent(ElectrumServer electrumServer, com.sparrowwallet.drongo.Coin recentCoin) {
             ScheduledService<Void> broadcastService = new ScheduledService<>() {
                 @Override
                 protected Task<Void> createTask() {
@@ -4966,16 +5340,16 @@ public class ElectrumServer {
                         protected Void call() throws Exception {
                             com.sparrowwallet.drongo.Coin previousCoin = com.sparrowwallet.drongo.Coin.beginScope(taskCoin);
                             try {
-                                //latestRecent is static: a fetch for another coin's connection is never rebroadcast on this one
-                                List<BlockTransaction> recentTransactions = latestRecentCoin == taskCoin
-                                        ? getBroadcastableRecent(latestRecent, AppServices.getCurrentBlockHeight(), System.currentTimeMillis()) : List.of();
+                                //Where the focus has moved to another coin since the fetch, nothing is rebroadcast: this task acts for that coin
+                                List<BlockTransaction> recentTransactions = recentCoin == taskCoin
+                                        ? getBroadcastableRecent(conn().latestRecent, AppServices.getCurrentBlockHeight(), System.currentTimeMillis()) : List.of();
                                 if(!recentTransactions.isEmpty()) {
                                     Random random = new Random();
                                     if(random.nextBoolean()) {
                                         BlockTransaction blkTx = recentTransactions.get(random.nextInt(recentTransactions.size()));
                                         String scriptHash = getScriptHash(blkTx.getTransaction().getOutputs().getFirst());
                                         String status = getScriptHashStatus(List.of(new ScriptHashTx(0, blkTx.getHashAsString(), blkTx.getFee())));
-                                        broadcastRecent.put(scriptHash, status);
+                                        conn().broadcastRecent.put(scriptHash, status);
                                         electrumServer.broadcastTransaction(blkTx.getTransaction());
                                     }
                                 }
@@ -5162,7 +5536,7 @@ public class ElectrumServer {
             //holds only hash bytes and re-resolves its version byte from the active coin when stringified.
             this.coin = com.sparrowwallet.drongo.Coin.get();
             //With it the tip of that coin's server, which decides the signature hash (Coin.getSigHashPrefix) and the locktime of the sweep
-            this.tipHeight = AppServices.getCurrentBlockHeight();
+            this.tipHeight = AppServices.getCurrentBlockHeight(coin);
         }
 
         /** The coin whose chain the outputs were looked up on, and so the one a sweep of them signs for */
@@ -5185,9 +5559,11 @@ public class ElectrumServer {
                             throw new ServerException("The connected server is for a different coin than the address being swept");
                         }
 
-                        if(ElectrumServer.cormorant != null) {
+                        //Asked inside the scope of the coin the address is looked up for
+                        Cormorant bridge = cormorantFor(com.sparrowwallet.drongo.Coin.get());
+                        if(bridge != null) {
                             updateProgress(-1, 0);
-                            ElectrumServer.cormorant.checkAddressImport(address, since);
+                            bridge.checkAddressImport(address, since);
                         }
 
                         ElectrumServer electrumServer = new ElectrumServer();
@@ -5221,8 +5597,9 @@ public class ElectrumServer {
                             return Collections.emptyList();
                         }
 
-                        if(ElectrumServer.cormorant != null) {
-                            if(!ElectrumServer.cormorant.checkWalletImport(wallet)) {
+                        Cormorant bridge = cormorantFor(wallet.getCoin());
+                        if(bridge != null) {
+                            if(!bridge.checkWalletImport(wallet)) {
                                 return Collections.emptyList();
                             }
                         }

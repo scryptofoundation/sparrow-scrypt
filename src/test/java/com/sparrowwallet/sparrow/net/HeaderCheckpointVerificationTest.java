@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.protocol.BlockHeader;
@@ -27,6 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * A server that cannot be reached is skipped; a server that answers with a different chain fails the run. Checkpoint generation is a derivation from a
  * locally validated header chain, so this confirms independently that what was derived matches what the network says, and that the last pin is buried.
  */
+//The header chunk check reads the tip of the coin the thread is scoped to
+@ExtendWith(TestCoinScope.class)
 @Tag("checkpoint")
 public class HeaderCheckpointVerificationTest {
     /**

@@ -319,7 +319,8 @@ public class ReceiveController extends WalletFormController implements Initializ
         }
 
         Set<BlockTransactionHashIndex> currentOutputs = currentEntry.getNode().getTransactionOutputs();
-        if(AppServices.isConnected() && currentOutputs.isEmpty()) {
+        //Whether the address is unused is only known from the server of this wallet's own coin
+        if(AppServices.isConnected(getWalletForm().getWallet().getCoin()) && currentOutputs.isEmpty()) {
             lastUsed.setText("Never");
             lastUsed.setGraphic(getUnusedGlyph());
             address.getStyleClass().remove("error");

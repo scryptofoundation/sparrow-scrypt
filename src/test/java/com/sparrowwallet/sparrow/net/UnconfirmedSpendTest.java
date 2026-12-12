@@ -1,5 +1,7 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.google.common.eventbus.Subscribe;
 import com.google.common.net.HostAndPort;
 import com.github.arteam.simplejsonrpc.client.Transport;
@@ -41,6 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Which unconfirmed transactions spending from a wallet reach its history. Until it is mined a transaction is only what the server reports, so where
  * it spends the wallet's own outputs it must carry the wallet's signatures for them.
  */
+@ExtendWith(TestCoinScope.class)
 public class UnconfirmedSpendTest {
     private static final int FUNDING_HEIGHT = 800000;
 
@@ -69,21 +72,21 @@ public class UnconfirmedSpendTest {
     public void setUp() {
         previousServerType = Config.get().getServerType();
         Config.get().setServerType(ServerType.PUBLIC_ELECTRUM_SERVER);
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
+        previousServerCapability = TestConnection.get().serverCapability;
         server = new RecordingServer();
-        ElectrumServer.electrumServerRpc = server;
-        ElectrumServer.transport = new UnusedTransport();
-        ElectrumServer.serverCapability = null;
+        TestConnection.get().electrumServerRpc = server;
+        TestConnection.get().transport = new UnusedTransport();
+        TestConnection.get().serverCapability = null;
     }
 
     @AfterEach
     public void tearDown() {
         Config.get().setServerType(previousServerType);
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().serverCapability = previousServerCapability;
         ElectrumServer.clearPreviousServerState();
     }
 

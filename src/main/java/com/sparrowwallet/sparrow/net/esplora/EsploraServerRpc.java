@@ -61,6 +61,11 @@ public class EsploraServerRpc implements ElectrumServerRpc {
         return client.isProxied();
     }
 
+    /** Whether this server has said, at any time since the app started, that it limits requests. A wallet then polls it of fewer addresses. */
+    public boolean isLimited() {
+        return client.isLimited();
+    }
+
     /** @param proxiedClient the app's HTTP client carrying Tor or the user's proxy, or null to connect directly */
     public EsploraServerRpc(String baseUrl, com.sparrowwallet.sparrow.net.HttpClientService proxiedClient) {
         this.client = new EsploraClient(baseUrl, proxiedClient);
@@ -169,12 +174,26 @@ public class EsploraServerRpc implements ElectrumServerRpc {
                 List<EsploraClient.EsploraTransaction> txs = client.getAddressTransactions(address, pathScriptHashes.get(path));
                 statuses.put(path, computeStatus(txs));
             } catch(EsploraException e) {
+                if(isNoAnswer(e)) {
+                    //A null status says the address has no history. A server that refused the request or failed has said nothing of the kind,
+                    //and taking it so leaves the address out of the wallet and never asked of again: the load fails instead, and is made again
+                    throw new ElectrumServerRpcException("The server did not answer for address " + address + " (" + e.getMessage() + ")", e);
+                }
                 log.warn("Failed to compute status for " + address + " (" + e.getMessage() + ")");
                 statuses.put(path, null);
             }
         }
 
         return statuses;
+    }
+
+    /**
+     * Whether a failed request says nothing about what was asked: the server refused it as one too many (HTTP 429), failed (5xx), or gave no
+     * answer that could be read. Any other answer is the server's own about what was asked, and is taken as it was before.
+     */
+    static boolean isNoAnswer(EsploraException e) {
+        int status = e.getStatus();
+        return status < 0 || status == 429 || (status >= 500 && status <= 599);
     }
 
     /**
@@ -216,10 +235,15 @@ public class EsploraServerRpc implements ElectrumServerRpc {
         //A header is used only if it hashes to the block hash the server gave for that height. Heights that fail
         //are left out; ElectrumServer keeps those transactions with no date rather than dropping them.
         Map<Integer, String> headers = new LinkedHashMap<>();
+        if(headerRoutes.isSkipped(System.currentTimeMillis())) {
+            return headers;
+        }
+
         for(Integer height : blockHeights) {
             try {
                 String blockHash = client.getBlockHash(height);
                 String headerHex = client.getBlockHeaderHex(blockHash);
+                headerRoutes.answered();
                 if(headerHex.length() < BLOCK_HEADER_HEX_LENGTH) {
                     log.warn("Esplora header for height " + height + " is too short");
                     continue;
@@ -236,10 +260,56 @@ public class EsploraServerRpc implements ElectrumServerRpc {
                 headers.put(height, header);
             } catch(EsploraException e) {
                 log.debug("Could not retrieve header for height " + height, e);
+                if(e.getStatus() == 404 && headerRoutes.notFound(System.currentTimeMillis())) {
+                    log.debug("The server has not served a block header, so it is not asked for one for a while");
+                    break;
+                }
             }
         }
 
         return headers;
+    }
+
+    //Whether this server serves block headers by height at all
+    private final HeaderRoutes headerRoutes = new HeaderRoutes();
+
+    /**
+     * Notes a server that has no routes for a block header by height (peppool.space has neither /block-height nor /block/:hash/header), so that
+     * it is not asked for one on every block and for every transaction: each request is one of the few a minute such a server allows. A server
+     * that has never served a header and answers that there is none (HTTP 404) twice in a row is not asked again for half an hour. One that has
+     * served a header is always asked, since its 404 is then about that height.
+     */
+    static final class HeaderRoutes {
+        static final int NOT_FOUND_LIMIT = 2;
+        static final long SKIP_MILLIS = 30 * 60 * 1000;
+
+        private boolean served;
+        private int notFound;
+        private long skippedUntilMillis;
+
+        synchronized boolean isSkipped(long nowMillis) {
+            return !served && nowMillis < skippedUntilMillis;
+        }
+
+        synchronized void answered() {
+            served = true;
+            notFound = 0;
+        }
+
+        /** The server answered that there is no such thing. Returns whether it is now left alone for a while. */
+        synchronized boolean notFound(long nowMillis) {
+            if(served) {
+                return false;
+            }
+
+            if(++notFound >= NOT_FOUND_LIMIT) {
+                notFound = 0;
+                skippedUntilMillis = nowMillis + SKIP_MILLIS;
+                return true;
+            }
+
+            return false;
+        }
     }
 
     private static final int BLOCK_HEADER_HEX_LENGTH = 160;

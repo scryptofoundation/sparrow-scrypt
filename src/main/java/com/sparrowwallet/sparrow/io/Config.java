@@ -104,6 +104,8 @@ public class Config {
     private boolean useProxy;
     private String proxyServer;
     private boolean autoSwitchProxy = true;
+    //Whether each coin with an open wallet keeps a server connection of its own. Off, the app has one connection, which follows the coin in front
+    private boolean connectionPerCoin = true;
     private int maxServerTimeout = DEFAULT_MAX_TIMEOUT;
     private int maxPageSize = DEFAULT_PAGE_SIZE;
     private boolean usePayNym;
@@ -714,11 +716,13 @@ public class Config {
         return Coin.get() == getStartupCoin();
     }
 
-    private ServerSettings coinSettings() {
+    //Synchronized with editCoinSettings() and flush(): the connections of several coins read their settings at once, each on its own thread,
+    //while the application thread may be adding the settings of a coin that had none or writing the file
+    private synchronized ServerSettings coinSettings() {
         return coinServers == null ? null : coinServers.get(Coin.get().getName());
     }
 
-    private ServerSettings editCoinSettings() {
+    private synchronized ServerSettings editCoinSettings() {
         if(coinServers == null) {
             coinServers = new LinkedHashMap<>();
         }
@@ -1086,6 +1090,15 @@ public class Config {
 
     public void setAutoSwitchProxy(boolean autoSwitchProxy) {
         this.autoSwitchProxy = autoSwitchProxy;
+        flush();
+    }
+
+    public boolean isConnectionPerCoin() {
+        return connectionPerCoin;
+    }
+
+    public void setConnectionPerCoin(boolean connectionPerCoin) {
+        this.connectionPerCoin = connectionPerCoin;
         flush();
     }
 

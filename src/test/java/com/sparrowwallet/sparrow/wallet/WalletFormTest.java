@@ -1,6 +1,7 @@
 package com.sparrowwallet.sparrow.wallet;
 
 import com.google.common.eventbus.Subscribe;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.ExtendedKey;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.KeyPurpose;
@@ -17,7 +18,11 @@ import com.sparrowwallet.drongo.wallet.BlockTransactionHashIndex;
 import com.sparrowwallet.drongo.wallet.Keystore;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.drongo.wallet.WalletNode;
+import com.sparrowwallet.sparrow.AppServices;
+import com.sparrowwallet.sparrow.ChainTip;
 import com.sparrowwallet.sparrow.EventManager;
+import com.sparrowwallet.sparrow.event.ConnectionEvent;
+import com.sparrowwallet.sparrow.event.NewBlockEvent;
 import com.sparrowwallet.sparrow.event.WalletHistoryFailedEvent;
 import com.sparrowwallet.sparrow.event.WalletHistoryWaitingEvent;
 import com.sparrowwallet.sparrow.net.OtherCoinConnectionException;
@@ -34,6 +39,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -230,6 +236,111 @@ public class WalletFormTest {
     }
 
     /**
+     * A wallet's history is loaded over the connection of its own coin. Where that coin is not connected but the app is, which is then for another
+     * coin, the wallet waits and no server is asked: neither a failure nor a reason to change a public server. With nothing connected there is
+     * nothing to say, and the app's connection is not asked at all where the coin's own is up.
+     */
+    @Test
+    public void aRefreshLoadsOverTheWalletsOwnCoinAndOtherwiseWaitsForIt() {
+        assertEquals(WalletForm.HistoryRefresh.LOAD, WalletForm.historyRefresh(true, () -> {
+            throw new AssertionError("The app's connection is not asked where the coin's is up");
+        }));
+        assertEquals(WalletForm.HistoryRefresh.WAIT, WalletForm.historyRefresh(false, () -> true));
+        assertEquals(WalletForm.HistoryRefresh.NONE, WalletForm.historyRefresh(false, () -> false));
+    }
+
+    /**
+     * Every open wallet hears every connection's events. A wallet takes the block height and refreshes its history only from an event of its own
+     * coin, read from the event: the height of another chain is never stored, whichever connection is live when the event arrives.
+     */
+    @Test
+    public void aWalletActsOnlyOnTheConnectionEventsOfItsOwnCoin() {
+        Wallet wallet = testWallet();
+        wallet.setCoin(Coin.DOGECOIN);
+
+        ConnectionEvent litecoinConnection = new ConnectionEvent(List.of("ElectrumX", "1.4"), "", HEIGHT, null, Map.of(), Set.of(), null, Coin.LITECOIN);
+        ConnectionEvent dogecoinConnection = new ConnectionEvent(List.of("ElectrumX", "1.4"), "", HEIGHT, null, Map.of(), Set.of(), null, Coin.DOGECOIN);
+        assertFalse(WalletForm.isOwnCoin(litecoinConnection.getCoin(), wallet));
+        assertTrue(WalletForm.isOwnCoin(dogecoinConnection.getCoin(), wallet));
+
+        //Dingocoin shares Dogecoin's genesis block and address format, and is still another chain
+        assertFalse(WalletForm.isOwnCoin(new NewBlockEvent(HEIGHT, null, Coin.DINGOCOIN).getCoin(), wallet));
+        assertFalse(WalletForm.isOwnCoin(new NewBlockEvent(HEIGHT, null, Coin.LITECOIN).getCoin(), wallet));
+        assertTrue(WalletForm.isOwnCoin(new NewBlockEvent(HEIGHT, null, Coin.DOGECOIN).getCoin(), wallet));
+
+        //An event that cannot name its chain is not taken by any wallet
+        assertFalse(WalletForm.isOwnCoin(new NewBlockEvent(HEIGHT, null, null).getCoin(), wallet));
+    }
+
+    /**
+     * A refresh stores the block height it was started with into the wallet, and a Luckycoin wallet works out its signature rule from the height
+     * it has stored: the chain id from block 276500 on, and on a test chain below that the original hash (Wallet.getSigHashPrefix). So the height a
+     * wallet form takes is the tip of its wallet's own chain. With Dogecoin connected and in front, at a height in the millions, a Luckycoin wallet
+     * has no height until Luckycoin's server announces one, and then signs by Luckycoin's.
+     */
+    @Test
+    public void aWalletTakesTheBlockHeightOfItsOwnChain() {
+        ChainTip previousDogecoin = AppServices.getAnnouncedTip(Coin.DOGECOIN);
+        ChainTip previousLuckycoin = AppServices.getAnnouncedTip(Coin.LUCKYCOIN);
+        Wallet luckycoin = testWallet();
+        luckycoin.setCoin(Coin.LUCKYCOIN);
+        luckycoin.setNetwork(Network.TESTNET);
+        WalletForm luckycoinForm = new WalletForm(null, luckycoin);
+        Wallet dogecoin = testWallet();
+        dogecoin.setCoin(Coin.DOGECOIN);
+        WalletForm dogecoinForm = new WalletForm(null, dogecoin);
+
+        //Dogecoin is the coin in front
+        Coin previous = Coin.beginScope(Coin.DOGECOIN);
+        try {
+            AppServices.setAnnouncedTip(Coin.DOGECOIN, new ChainTip(5_900_000, null));
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, null);
+
+            assertEquals(5_900_000, dogecoinForm.getCurrentBlockHeight());
+            assertNull(luckycoinForm.getCurrentBlockHeight());
+
+            //A test chain below the height: the original signature hash, which Dogecoin's height would have replaced with the chain id
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, new ChainTip(Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 100, null));
+            assertEquals(Coin.LUCKYCOIN_CHAIN_ID_HEIGHT - 100, luckycoinForm.getCurrentBlockHeight());
+            luckycoin.setStoredBlockHeight(luckycoinForm.getCurrentBlockHeight());
+            assertEquals(0, luckycoin.getSigHashPrefix().length);
+
+            luckycoin.setStoredBlockHeight(dogecoinForm.getCurrentBlockHeight());
+            assertTrue(luckycoin.getSigHashPrefix().length > 0, "the height of another chain changes the rule, which is why it is never taken");
+
+            //Luckycoin's own chain reaching the height turns the chain id on
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, new ChainTip(Coin.LUCKYCOIN_CHAIN_ID_HEIGHT, null));
+            luckycoin.setStoredBlockHeight(luckycoinForm.getCurrentBlockHeight());
+            assertTrue(luckycoin.getSigHashPrefix().length > 0);
+            assertEquals(5_900_000, dogecoinForm.getCurrentBlockHeight());
+        } finally {
+            Coin.endScope(previous);
+            AppServices.setAnnouncedTip(Coin.DOGECOIN, previousDogecoin);
+            AppServices.setAnnouncedTip(Coin.LUCKYCOIN, previousLuckycoin);
+        }
+    }
+
+    /**
+     * A failed load names the coin of the wallet it was for.
+     */
+    @Test
+    public void aFailedLoadNamesTheWalletsCoin() {
+        Wallet wallet = silentPaymentsWallet();
+        wallet.setCoin(Coin.LITECOIN);
+        WalletForm walletForm = new WalletForm(null, wallet);
+
+        HistoryFailedListener listener = new HistoryFailedListener();
+        EventManager.get().register(listener);
+        try {
+            walletForm.handleHistoryFailed(wallet.copy(), new ServerException("Failed to subscribe"));
+            assertEquals(1, listener.events);
+            assertEquals(Coin.LITECOIN, listener.failedCoin);
+        } finally {
+            EventManager.get().unregister(listener);
+        }
+    }
+
+    /**
      * A labelled address with no history has already been given out, so the desktop and terminal receive views both pass over it rather than handing it to
      * a second payer.
      */
@@ -293,10 +404,12 @@ public class WalletFormTest {
     private static class HistoryFailedListener {
         private int events;
         private int waiting;
+        private Coin failedCoin;
 
         @Subscribe
         public void walletHistoryFailed(WalletHistoryFailedEvent event) {
             events++;
+            failedCoin = event.getCoin();
         }
 
         @Subscribe

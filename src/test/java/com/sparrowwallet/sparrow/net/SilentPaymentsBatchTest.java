@@ -1,10 +1,13 @@
 package com.sparrowwallet.sparrow.net;
 
+import com.sparrowwallet.sparrow.TestCoinScope;
+import org.junit.jupiter.api.extension.ExtendWith;
 import com.github.arteam.simplejsonrpc.client.Transport;
 import com.google.common.net.HostAndPort;
 import com.sparrowwallet.drongo.ExtendedKey;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.KeyPurpose;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.Network;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
@@ -29,6 +32,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.ThrowingSupplier;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.math.BigInteger;
@@ -50,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * What a batch of silent payments entries adds to a wallet. The entries held for a subscription are all processed again on every refresh, so an entry
  * that cannot be processed is passed over rather than failing the batch it is in and each one after it.
  */
+@ExtendWith(TestCoinScope.class)
 public class SilentPaymentsBatchTest {
     private static final String UNKNOWN_TXID = "1100000000000000000000000000000000000000000000000000000000000000";
 
@@ -76,12 +81,12 @@ public class SilentPaymentsBatchTest {
     @BeforeEach
     public void setUp() {
         Network.set(Network.TESTNET);
-        previousElectrumServerRpc = ElectrumServer.electrumServerRpc;
-        previousTransport = ElectrumServer.transport;
-        previousServerCapability = ElectrumServer.serverCapability;
-        ElectrumServer.transport = new TcpTransport(HostAndPort.fromParts("localhost", 1));
-        ElectrumServer.serverCapability = new ServerCapability(false, false, false);
-        ElectrumServer.electrumServerRpc = new SimpleElectrumServerRpc() {
+        previousElectrumServerRpc = TestConnection.get().electrumServerRpc;
+        previousTransport = TestConnection.get().transport;
+        previousServerCapability = TestConnection.get().serverCapability;
+        TestConnection.get().transport = new TcpTransport(HostAndPort.fromParts("localhost", 1));
+        TestConnection.get().serverCapability = new ServerCapability(false, false, false);
+        TestConnection.get().electrumServerRpc = new SimpleElectrumServerRpc() {
             @Override
             public Map<String, String> getTransactions(Transport transport, Wallet wallet, Set<String> txids) {
                 Map<String, String> result = new LinkedHashMap<>();
@@ -108,9 +113,9 @@ public class SilentPaymentsBatchTest {
 
     @AfterEach
     public void tearDown() {
-        ElectrumServer.electrumServerRpc = previousElectrumServerRpc;
-        ElectrumServer.transport = previousTransport;
-        ElectrumServer.serverCapability = previousServerCapability;
+        TestConnection.get().electrumServerRpc = previousElectrumServerRpc;
+        TestConnection.get().transport = previousTransport;
+        TestConnection.get().serverCapability = previousServerCapability;
         ElectrumServer.clearPreviousServerState();
         Network.set(null);
     }
@@ -184,7 +189,7 @@ public class SilentPaymentsBatchTest {
         WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).addSilentPaymentChild(wallet, 1, Utils.hexToBytes("c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"));
         usedScriptHashes.add(ElectrumServer.getScriptHash(node));
 
-        Map<WalletNode, Set<BlockTransactionHash>> history = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new ElectrumServer().getHistory(wallet));
+        Map<WalletNode, Set<BlockTransactionHash>> history = assertTimeoutPreemptively(Duration.ofSeconds(10), getHistory(wallet));
         assertTrue(history.containsKey(node));
         assertEquals(1, wallet.getNode(KeyPurpose.RECEIVE).getChildren().size());
     }
@@ -205,7 +210,7 @@ public class SilentPaymentsBatchTest {
         usedScriptHashes.add(ElectrumServer.getScriptHash(usedNode));
         paymentTxids.put(ElectrumServer.getScriptHash(usedNode), transaction.getTxId().toString());
 
-        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> new ElectrumServer().getHistory(wallet));
+        assertTimeoutPreemptively(Duration.ofSeconds(10), getHistory(wallet));
         assertEquals(2 + wallet.getGapLimit(), receiveNode.getChildren().size());
     }
 
@@ -257,5 +262,21 @@ public class SilentPaymentsBatchTest {
         wallet.getKeystores().add(keystore);
         wallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, wallet.getKeystores(), 1));
         return wallet;
+    }
+
+    /**
+     * The history fetch for a timeout to run, which it does on a thread of its own: scoped there to the coin of the test thread, as a history
+     * task is scoped to its wallet's coin.
+     */
+    private static ThrowingSupplier<Map<WalletNode, Set<BlockTransactionHash>>> getHistory(Wallet wallet) {
+        Coin coin = CoinConnections.currentCoin();
+        return () -> {
+            Coin previous = Coin.beginScope(coin);
+            try {
+                return new ElectrumServer().getHistory(wallet);
+            } finally {
+                Coin.endScope(previous);
+            }
+        };
     }
 }

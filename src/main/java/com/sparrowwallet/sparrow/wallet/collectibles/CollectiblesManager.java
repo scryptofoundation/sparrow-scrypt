@@ -168,7 +168,7 @@ public class CollectiblesManager {
     public void connected(ConnectionEvent event) {
         for(Wallet wallet : AppServices.get().getOpenWallets().keySet()) {
             Snapshot snapshot = snapshots.get(wallet);
-            if(ElectrumServer.isConnectedTo(wallet.getCoin()) && ((snapshot != null && snapshot.chainProblem() != null) || waiting(snapshot))) {
+            if(event.getCoin() == wallet.getCoin() && ((snapshot != null && snapshot.chainProblem() != null) || waiting(snapshot))) {
                 refresh(wallet);
             }
         }
@@ -176,7 +176,7 @@ public class CollectiblesManager {
 
     /** The coin's current tip, from the app's Electrum connection when it is to that coin's server; null otherwise. */
     public static Integer freshTip(Coin coin) {
-        return ElectrumServer.isConnectedTo(coin) ? AppServices.getCurrentBlockHeight() : null;
+        return ElectrumServer.isConnectedTo(coin) ? AppServices.getCurrentBlockHeight(coin) : null;
     }
 
     @Subscribe
@@ -341,7 +341,8 @@ public class CollectiblesManager {
             unspent.add(utxo.toString());
         }
         List<CollectiblesClassifier.Txo> utxos = data.txos().stream().filter(txo -> unspent.contains(txo.outpoint())).toList();
-        Map<String, Sha256Hash> blocks = confirmingBlocks(data.blockTxs().values(), ElectrumServer::getRetrievedBlockHash);
+        //The headers of this wallet's coin: this thread has no coin scope here, and a height names a different block on every chain
+        Map<String, Sha256Hash> blocks = confirmingBlocks(data.blockTxs().values(), height -> ElectrumServer.getRetrievedBlockHash(coin, height));
 
         Map<String, InscriptionCheck> checks;
         if(ElectrumServer.isConnectedTo(coin)) {
