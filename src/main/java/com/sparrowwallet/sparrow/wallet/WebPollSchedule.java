@@ -10,6 +10,10 @@ package com.sparrowwallet.sparrow.wallet;
  * read started for each block would then queue behind the last without end. A block that comes during a read is taken up by the next block,
  * or by the coin coming to the front.
  * <p>
+ * A server that has said it limits requests is polled no more often than once a minute, which is the time its count of requests runs over.
+ * Two polls inside a minute, one for the coin coming to the front and one for the block that follows, or for two blocks close together, are
+ * more than it allows, and the second stands still until the minute is out.
+ * <p>
  * One per wallet form, asked on the application thread. It only says when to poll: the poll itself is the form's.
  */
 final class WebPollSchedule {
@@ -17,6 +21,8 @@ final class WebPollSchedule {
     static final long BACKGROUND_INTERVAL_MILLIS = 5 * 60 * 1000;
     //A read that has not reported its end after this long is taken to have ended, so that one that was lost cannot stop every later poll
     static final long READ_TIMEOUT_MILLIS = 15 * 60 * 1000;
+    //The least time between two polls of a server that has said it limits requests
+    static final long LIMITED_INTERVAL_MILLIS = 60 * 1000;
 
     private boolean polled;
     private long lastPollMillis;
@@ -28,7 +34,16 @@ final class WebPollSchedule {
 
     /** A new block has come for the wallet's coin. Returns whether the wallet polls for it now. */
     boolean newBlock(boolean coinInFront, long nowMillis) {
-        if(isReading(nowMillis)) {
+        return newBlock(coinInFront, nowMillis, false);
+    }
+
+    /**
+     * A new block has come for the wallet's coin. Returns whether the wallet polls for it now.
+     *
+     * @param limitedServer whether the wallet's server has said it limits requests
+     */
+    boolean newBlock(boolean coinInFront, long nowMillis, boolean limitedServer) {
+        if(isReading(nowMillis) || isTooSoon(nowMillis, limitedServer)) {
             behind = true;
             return false;
         }
@@ -44,12 +59,27 @@ final class WebPollSchedule {
 
     /** The wallet's coin has come to the front. Returns whether the wallet polls now, which it does where it skipped a block. */
     boolean cameToFront(long nowMillis) {
-        if(behind && !isReading(nowMillis)) {
+        return cameToFront(nowMillis, false);
+    }
+
+    /**
+     * The wallet's coin has come to the front. Returns whether the wallet polls now, which it does where it skipped a block. Where it does not
+     * because a read is being made or the server was polled too lately, the block it skipped is taken up by the next one.
+     *
+     * @param limitedServer whether the wallet's server has said it limits requests
+     */
+    boolean cameToFront(long nowMillis, boolean limitedServer) {
+        if(behind && !isReading(nowMillis) && !isTooSoon(nowMillis, limitedServer)) {
             polled(nowMillis);
             return true;
         }
 
         return false;
+    }
+
+    //Whether the last poll of a server that limits requests was made too lately for another
+    private boolean isTooSoon(long nowMillis, boolean limitedServer) {
+        return limitedServer && polled && nowMillis - lastPollMillis < LIMITED_INTERVAL_MILLIS;
     }
 
     /** The wallet's history is being read in full, for a block or for any other reason, such as its coin connecting. */

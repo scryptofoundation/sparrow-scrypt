@@ -710,7 +710,7 @@ public class WalletForm {
             //Asked of the connection the block came from, which is this wallet's coin's, not of the focused coin's
             //A wallet of a coin that is not in front polls less often, and catches up when its coin comes to the front (WebPollSchedule)
             if(ElectrumServer.isPollingBackend(event.getCoin())
-                    && webPollSchedule.newBlock(wallet.getCoin() == com.sparrowwallet.drongo.Coin.getGlobal(), System.currentTimeMillis())) {
+                    && webPollSchedule.newBlock(wallet.getCoin() == com.sparrowwallet.drongo.Coin.getGlobal(), System.currentTimeMillis(), ElectrumServer.isLimitedBackend(event.getCoin()))) {
                 pollHistory(event.getHeight());
             }
         }
@@ -721,7 +721,8 @@ public class WalletForm {
         //A wallet on a web server that skipped a block while its coin was not in front reads its history now. With a server that pushes, and
         //where no block was skipped, there is nothing to catch up with
         if(wallet.isValid() && isOwnCoin(event.getCoin(), wallet) && AppServices.isConnected(wallet.getCoin())
-                && ElectrumServer.isPollingBackend(wallet.getCoin()) && webPollSchedule.cameToFront(System.currentTimeMillis())) {
+                && ElectrumServer.isPollingBackend(wallet.getCoin())
+                && webPollSchedule.cameToFront(System.currentTimeMillis(), ElectrumServer.isLimitedBackend(wallet.getCoin()))) {
             pollHistory(getCurrentBlockHeight());
         }
     }

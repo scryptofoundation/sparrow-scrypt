@@ -126,6 +126,45 @@ public class WebPollScheduleTest {
     }
 
     @Test
+    public void aServerThatLimitsRequestsIsPolledNoMoreOftenThanOnceAMinute() {
+        WebPollSchedule schedule = new WebPollSchedule();
+        schedule.polled(START);
+        //In the background, and five minutes on a block is polled for
+        assertTrue(schedule.newBlock(false, START + 5 * MINUTE, true));
+
+        //The tab is clicked twenty seconds later with nothing skipped, and the next block comes six seconds after that: two polls
+        //inside a minute are more than the server allows, so the block waits
+        assertFalse(schedule.cameToFront(START + 5 * MINUTE + 20_000, true));
+        assertFalse(schedule.newBlock(true, START + 5 * MINUTE + 26_000, true));
+
+        //It is taken up by the next block, a minute after the last poll
+        assertTrue(schedule.newBlock(true, START + 6 * MINUTE, true));
+    }
+
+    @Test
+    public void comingToTheFrontTooSoonAfterAPollLeavesTheSkippedBlockToTheNextOne() {
+        WebPollSchedule schedule = new WebPollSchedule();
+        schedule.polled(START);
+        //A block skipped in the background
+        assertFalse(schedule.newBlock(false, START + 30_000, true));
+
+        //The tab is clicked within the minute: no poll yet, and the block is not forgotten
+        assertFalse(schedule.cameToFront(START + 40_000, true));
+        assertTrue(schedule.cameToFront(START + MINUTE, true));
+    }
+
+    @Test
+    public void aServerThatHasShownNoLimitIsPolledForEveryBlockHoweverClose() {
+        WebPollSchedule schedule = new WebPollSchedule();
+        schedule.polled(START);
+
+        assertTrue(schedule.newBlock(true, START + 5_000, false));
+        assertTrue(schedule.newBlock(true, START + 10_000, false));
+        //The two argument forms are for such a server
+        assertTrue(schedule.newBlock(true, START + 15_000));
+    }
+
+    @Test
     public void aReadThatNeverReportsItsEndDoesNotStopEveryLaterPoll() {
         WebPollSchedule schedule = new WebPollSchedule();
         schedule.polled(START);
