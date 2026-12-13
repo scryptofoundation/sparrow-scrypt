@@ -2940,6 +2940,8 @@ public class AppController implements Initializable {
                     //A combine can resolve a silent payment output script, which is only valid if the metadata provided with it proves the claimed address
                     AppServices.verifySilentPaymentScripts(transactionTabData.getTransactionData().getSigningWallet(), combinedPsbt);
                     currentPsbt.combine(psbt);
+                    //The combine brings in whatever MWEB parts the other PSBT carried signed
+                    transactionTabData.getTransactionData().psbtArrived(psbt);
                     setTabName(tab, name);
                     EventManager.get().post(new PSBTCombinedEvent(currentPsbt));
                 } catch(PSBTSignatureException e) {
@@ -2956,6 +2958,7 @@ public class AppController implements Initializable {
                         currentPsbt.verifyFinalizedSignatures(psbt);
                     }
                     transactionTabData.setPsbt(psbt);
+                    transactionTabData.getTransactionData().psbtArrived(psbt);
                     setTabName(tab, name);
                     EventManager.get().post(new PSBTFinalizedEvent(psbt));
                 } catch(PSBTSignatureException e) {

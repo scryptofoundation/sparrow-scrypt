@@ -1304,8 +1304,29 @@ public class HeadersController extends TransactionFormController implements Init
             AppServices.showErrorDialog("No signing wallet", "No open wallet was chosen to sign this transaction. Close this tab and create the transaction again.");
             return;
         }
+        if(refuseMwebSignedOnArrival()) {
+            return;
+        }
         signSoftwareKeystores();
         signDeviceKeystores();
+    }
+
+    /**
+     * Refuses to sign a PSBT that arrived with MWEB parts already signed. A signer leaves those parts as they are, so the amount and address shown for
+     * such an output are only what the PSBT says and can differ from what was signed. This holds whether the signature to add is for an MWEB input or
+     * for an input on the main chain that pegs in, so it is asked before any keystore signs.
+     *
+     * @return true if signing was refused
+     */
+    private boolean refuseMwebSignedOnArrival() {
+        if(!headersForm.getTransactionData().isMwebSignedOnArrival()) {
+            return false;
+        }
+
+        AppServices.showErrorDialog("Cannot sign this transaction", "This transaction arrived with its MWEB part already signed by another wallet. " +
+                "The amounts and addresses shown for that part cannot be checked against what was signed, so this wallet will not add its signature.\n\n" +
+                "Create the transaction again, and sign it with this wallet before any other.");
+        return true;
     }
 
     private void signSoftwareKeystores() {
@@ -1344,6 +1365,11 @@ public class HeadersController extends TransactionFormController implements Init
     }
 
     private void signUnencryptedKeystores(Wallet unencryptedWallet) {
+        //Signing from a scanned seed comes straight here
+        if(refuseMwebSignedOnArrival()) {
+            return;
+        }
+
         try {
             Map<PSBTInput, WalletNode> signingNodes = unencryptedWallet.getSigningNodes(headersForm.getPsbt());
             List<SilentPayment> silentPayments = unencryptedWallet.computeSilentPaymentOutputs(headersForm.getPsbt(), signingNodes);
@@ -1410,6 +1436,9 @@ public class HeadersController extends TransactionFormController implements Init
                 //A device can resolve a silent payment output script, which is only valid if the metadata provided with it proves the claimed address
                 AppServices.verifySilentPaymentScripts(headersForm.getSigningWallet(), combinedPsbt);
                 headersForm.getPsbt().combine(signedPsbt);
+                //A device signs no MWEB parts. Any that come back signed were signed here before or put there by the device, which cannot be told
+                //apart, so no further keystore of the wallet signs over them
+                headersForm.getTransactionData().psbtArrived(signedPsbt);
                 EventManager.get().post(new PSBTCombinedEvent(headersForm.getPsbt()));
             } catch(PSBTSignatureException e) {
                 AppServices.showErrorDialog("Invalid PSBT", e.getMessage());

@@ -33,9 +33,14 @@ public class TransactionData {
     private final ObservableMap<TransactionSignature, Keystore> signatureKeystoreMap = FXCollections.observableMap(new LinkedHashMap<>());
     private final SimpleObjectProperty<WalletTransaction> walletTransaction = new SimpleObjectProperty<>(this, "walletTransaction", null);
 
+    //Whether the PSBT, or one since merged into it, arrived with MWEB parts that were already signed. What is shown for those parts is only
+    //what the PSBT says, so no signature is added to it here. The wallet's own signing replaces the PSBT without going through here
+    private boolean mwebSignedOnArrival;
+
     public TransactionData(String name, PSBT psbt) {
         this(name, psbt.getTransaction());
         this.psbt = psbt;
+        psbtArrived(psbt);
     }
 
     public TransactionData(String name, BlockTransaction blockTransaction) {
@@ -119,6 +124,19 @@ public class TransactionData {
 
     public void setPsbt(PSBT psbt) {
         this.psbt = psbt;
+    }
+
+    /**
+     * Records a PSBT that has come from outside this tab: the one it was opened with, or one loaded or scanned and merged into it.
+     */
+    public void psbtArrived(PSBT arrivedPsbt) {
+        if(arrivedPsbt.hasSignedMwebParts()) {
+            mwebSignedOnArrival = true;
+        }
+    }
+
+    public boolean isMwebSignedOnArrival() {
+        return mwebSignedOnArrival;
     }
 
     public BlockTransaction getBlockTransaction() {
