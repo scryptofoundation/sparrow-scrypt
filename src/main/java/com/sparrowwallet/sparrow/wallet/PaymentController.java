@@ -341,6 +341,13 @@ public class PaymentController extends WalletFormController implements Initializ
         this.validationSupport = sendController.getValidationSupport();
     }
 
+    //A payment row is given no wallet form of its own: its wallet is that of the Send tab it sits in. The check below that warns of a
+    //recipient address which is also a valid address of another coin asked the row for its form, found none, and never warned
+    @Override
+    public WalletForm getWalletForm() {
+        return sendController == null ? null : sendController.getWalletForm();
+    }
+
     //A payment row is given no wallet form of its own, and reaches its wallet through the Send tab it sits in: so does the coin it handles
     //the app's events as. Left to the form it was never given it named no coin, and was handed every event as the coin in front
     @Override
