@@ -191,15 +191,20 @@ public class TransactionDiagram extends GridPane {
             clear();
         } else {
             this.walletTx = walletTx;
-            update();
-            setOnMouseClicked(expandedDiagramHandler);
-            if(expandedDiagram != null) {
-                updateDerivedDiagram(expandedDiagram);
-            }
+            //Drawn as the coin of the wallet whose transaction it is. A diagram is also redrawn where no event brings it (the window is
+            //resized, a service calls back), and for a tab behind another coin's its amounts and addresses were worded as the coin in front
+            com.sparrowwallet.drongo.Coin walletCoin = walletTx.getWallet() == null ? null : walletTx.getWallet().getCoin();
+            com.sparrowwallet.sparrow.CoinScoped.inScope(walletCoin, () -> {
+                update();
+                setOnMouseClicked(expandedDiagramHandler);
+                if(expandedDiagram != null) {
+                    updateDerivedDiagram(expandedDiagram);
+                }
 
-            if(getLabel() != null) {
-                getLabel().update(this);
-            }
+                if(getLabel() != null) {
+                    getLabel().update(this);
+                }
+            });
         }
     }
 

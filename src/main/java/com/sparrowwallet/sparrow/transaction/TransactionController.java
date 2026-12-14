@@ -37,7 +37,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-public class TransactionController implements Initializable {
+public class TransactionController implements Initializable, com.sparrowwallet.sparrow.CoinScoped {
     private static final Logger log = LoggerFactory.getLogger(TransactionController.class);
     private static final DataFormat JAVA_FORMAT = new DataFormat("application/x-java-serialized-object");
 
@@ -556,6 +556,12 @@ public class TransactionController implements Initializable {
 
     public void setTransactionData(TransactionData transactionData) {
         this.txdata = transactionData;
+    }
+
+    //A transaction tab is of the coin it was opened for, and handles the app's events as that coin while another coin's tab is in front
+    @Override
+    public com.sparrowwallet.drongo.Coin getEventCoin() {
+        return txdata == null ? null : txdata.getCoin();
     }
 
     public Transaction getTransaction() {

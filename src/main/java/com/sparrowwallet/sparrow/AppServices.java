@@ -2102,9 +2102,20 @@ public class AppServices {
         com.sparrowwallet.drongo.Coin eventCoin = getEventCoin(event.getCoin());
         setAnnouncedTip(eventCoin, new ChainTip(event.getHeight(), event.getBlockHeader()));
         setBlockHeightProperty(eventCoin, event.getHeight());
-        String status = "Updating to new block height " + event.getHeight();
-        EventManager.get().post(new StatusEvent(status));
+        String status = newBlockStatus(eventCoin, com.sparrowwallet.drongo.Coin.getGlobal(), event.getHeight());
+        if(status != null) {
+            EventManager.get().post(new StatusEvent(status));
+        }
         newBlockSubject.onNext(event);
+    }
+
+    /**
+     * What the status bar says of a new block, or null to say nothing. The status bar names the server and the height of the coin in front,
+     * so only that coin's blocks are announced there: every open coin announces its own, and one of a coin behind read as the height of the
+     * coin in front changing to another chain's.
+     */
+    static String newBlockStatus(com.sparrowwallet.drongo.Coin blockCoin, com.sparrowwallet.drongo.Coin coinInFront, int height) {
+        return blockCoin == coinInFront ? "Updating to new block height " + height : null;
     }
 
     @Subscribe

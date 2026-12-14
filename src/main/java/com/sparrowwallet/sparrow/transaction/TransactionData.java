@@ -16,6 +16,7 @@ import java.util.*;
 
 public class TransactionData {
     private Transaction transaction;
+    private com.sparrowwallet.drongo.Coin coin;
     private String name;
     private PSBT psbt;
     private BlockTransaction blockTransaction;
@@ -52,6 +53,15 @@ public class TransactionData {
     public TransactionData(String name, Transaction transaction) {
         this.name = name;
         this.transaction = transaction;
+    }
+
+    /** The coin the transaction's tab was opened for, which its views handle the app's events as. Null where no tab has set one. */
+    public com.sparrowwallet.drongo.Coin getCoin() {
+        return coin;
+    }
+
+    public void setCoin(com.sparrowwallet.drongo.Coin coin) {
+        this.coin = coin;
     }
 
     public Transaction getTransaction() {

@@ -1,10 +1,12 @@
 package com.sparrowwallet.sparrow.wallet;
 
 import com.google.common.eventbus.Subscribe;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.wallet.Keystore;
 import com.sparrowwallet.drongo.wallet.WalletNode;
 import com.sparrowwallet.sparrow.BaseController;
+import com.sparrowwallet.sparrow.CoinScoped;
 import com.sparrowwallet.sparrow.CurrencyRate;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.WalletTabData;
@@ -14,7 +16,7 @@ import javafx.application.Platform;
 import javafx.scene.control.TreeItem;
 import javafx.scene.control.TreeTableView;
 
-public abstract class WalletFormController extends BaseController {
+public abstract class WalletFormController extends BaseController implements CoinScoped {
     public WalletForm walletForm;
 
     public WalletForm getWalletForm() {
@@ -27,6 +29,18 @@ public abstract class WalletFormController extends BaseController {
     }
 
     public abstract void initializeView();
+
+    //A wallet's views handle the app's events as that wallet's coin, whatever coin's tab is in front: a wallet behind another coin's tab is
+    //still sent its history, blocks and rates, and words what it shows of them through the coin the thread stands as (see CoinScopedEventBus)
+    @Override
+    public Coin getEventCoin() {
+        return walletForm == null || walletForm.getWallet() == null ? null : walletForm.getWallet().getCoin();
+    }
+
+    /** Runs what a service or a timer calls back with as this view's wallet's coin. Such a call does not come through the event bus. */
+    protected void asWalletCoin(Runnable work) {
+        CoinScoped.inScope(getEventCoin(), work);
+    }
 
     @Subscribe
     public void walletTabsClosed(WalletTabsClosedEvent event) {

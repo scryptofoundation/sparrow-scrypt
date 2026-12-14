@@ -1235,10 +1235,36 @@ public class AppController implements Initializable {
     }
 
     private void setServerToggleTooltip(Integer currentBlockHeight) {
-        Tooltip tooltip = new Tooltip(getServerToggleTooltipText(currentBlockHeight));
-        tooltip.setShowDuration(Duration.seconds(15));
-        serverToggle.setTooltip(tooltip);
-        updateConnectionLabel(currentBlockHeight);
+        asCoinInFront(currentBlockHeight, height -> {
+            Tooltip tooltip = new Tooltip(getServerToggleTooltipText(height));
+            tooltip.setShowDuration(Duration.seconds(15));
+            serverToggle.setTooltip(tooltip);
+            paintConnectionLabel(height);
+        });
+    }
+
+    private void updateConnectionLabel(Integer currentBlockHeight) {
+        asCoinInFront(currentBlockHeight, this::paintConnectionLabel);
+    }
+
+    /**
+     * The toggle's tooltip and the connection label are of the coin in front: its server, its connection, its height. They read these as the
+     * thread stands, so painted while the thread stood as another coin they named that coin's server and height beside this window's tab,
+     * which was seen with Dingocoin's for some seconds at a time. Here they are painted as the coin in front whatever the thread stands as,
+     * with that coin's own height, and the call that came in as another coin is logged with its stack so its source can be found.
+     */
+    private void asCoinInFront(Integer currentBlockHeight, java.util.function.Consumer<Integer> paint) {
+        com.sparrowwallet.drongo.Coin frontCoin = com.sparrowwallet.drongo.Coin.getGlobal();
+        com.sparrowwallet.drongo.Coin standingCoin = com.sparrowwallet.drongo.Coin.getScoped();
+        if(standingCoin == null || standingCoin == frontCoin) {
+            paint.accept(currentBlockHeight);
+            return;
+        }
+
+        log.warn("The connection label was asked for while the thread stood as " + standingCoin + " with " + frontCoin + " in front. Shown for " + frontCoin + ".",
+                new Exception("Call stack"));
+        Integer frontHeight = AppServices.getCurrentBlockHeight(frontCoin);
+        CoinScoped.inScope(frontCoin, () -> paint.accept(frontHeight));
     }
 
     /**
@@ -1247,7 +1273,7 @@ public class AppController implements Initializable {
      * is not mainnet, to make a test session hard to mistake for a real one. The server is the focused coin's (the
      * connection follows the focused wallet tab).
      */
-    private void updateConnectionLabel(Integer currentBlockHeight) {
+    private void paintConnectionLabel(Integer currentBlockHeight) {
         if(currentBlockHeight != null) {
             connectionLabelHeight = currentBlockHeight;
         }
@@ -2891,6 +2917,8 @@ public class AppController implements Initializable {
                 transactionData = new TransactionData(name, transaction);
             }
 
+            //The tab's views handle the app's events as this coin from here on, also while another coin's tab is in front
+            transactionData.setCoin(transactionCoin);
             controller.setTransactionData(transactionData);
             if(initialView != null) {
                 controller.setInitialView(initialView, initialIndex);
@@ -3577,6 +3605,14 @@ public class AppController implements Initializable {
     @Subscribe
     public void tabSelected(TabSelectedEvent event) {
         if(tabs.getTabs().contains(event.getTab())) {
+            //Only the tab in front names the window, sets the menus and makes its coin the active one. A wallet tab also announces itself when
+            //one of its sub tabs is selected, which can happen while it is behind another tab: acted on, that made a background wallet's coin
+            //the active coin of the whole window. Logged with its stack, since nothing is known to select a sub tab of a tab that is behind
+            if(event.getTab() != tabs.getSelectionModel().getSelectedItem()) {
+                log.warn("Tab " + event.getTabName() + " announced a selection while it is not the tab in front. Ignored.", new Exception("Call stack"));
+                return;
+            }
+
             String tabName = event.getTabName();
             if(tabs.getScene() != null) {
                 Stage tabStage = (Stage)tabs.getScene().getWindow();

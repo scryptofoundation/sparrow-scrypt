@@ -63,11 +63,13 @@ public class NewWalletTransactionsEvent {
             unit = (value >= BitcoinUnit.getAutoThreshold() ? BitcoinUnit.BTC : BitcoinUnit.SATOSHIS);
         }
 
+        //In the wallet's own coin, not the coin in front: the notice is shown by the main window for a wallet that may be in a background tab
+        com.sparrowwallet.drongo.Coin coin = wallet.getCoin();
         if(unit == BitcoinUnit.BTC) {
-            return format.formatBtcValue(value) + " " + com.sparrowwallet.drongo.BitcoinUnit.BTC.getLabel();
+            return format.formatBtcValue(value) + " " + coin.getTicker();
         }
 
-        return format.formatSatsValue(value) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel();
+        return format.formatSatsValue(value) + " " + coin.getSubunit();
     }
 
     public List<BlockTransaction> getUnspentConfirmingWhirlpoolMixTransactions() {

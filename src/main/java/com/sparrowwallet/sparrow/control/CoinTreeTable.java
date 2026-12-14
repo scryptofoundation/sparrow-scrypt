@@ -225,7 +225,9 @@ public class CoinTreeTable extends TreeTableView<Entry> {
         if(getRoot() != null) {
             Entry entry = getRoot().getValue();
             if(entry != null && event.getWallet() != null && entry.getWallet() == event.getWallet()) {
-                Platform.runLater(() -> {
+                //Run later, so outside the scope the event was handled in: the placeholder is chosen by the server type and the connection of
+                //the wallet's own coin, not of the coin whose tab is in front
+                Platform.runLater(() -> com.sparrowwallet.sparrow.CoinScoped.inScope(event.getWallet().getCoin(), () -> {
                     if(event.getErrorMessage() != null) {
                         setPlaceholder(new Label("Error loading transactions: " + event.getErrorMessage()));
                     } else if(event.isLoading()) {
@@ -237,7 +239,7 @@ public class CoinTreeTable extends TreeTableView<Entry> {
                     } else {
                         setPlaceholder(getDefaultPlaceholder(event.getWallet()));
                     }
-                });
+                }));
             }
         }
     }

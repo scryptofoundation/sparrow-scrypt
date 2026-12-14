@@ -57,13 +57,15 @@ public class DefaultInteractionServices implements InteractionServices {
         alert.setResizable(true);
 
         moveToActiveWindowScreen(alert);
-        return alert.showAndWait();
+        //Outside any coin scope: a wallet's view handles its events as its own coin, and an alert it raises must not hold the whole interface
+        //to that coin while it waits
+        return CoinScoped.outsideScope(alert::showAndWait);
     }
 
     @Override
     public Optional<String> requestPassphrase(String walletName, Keystore keystore) {
         KeystorePassphraseDialog passphraseDialog = new KeystorePassphraseDialog(walletName, keystore);
         passphraseDialog.initOwner(getActiveWindow());
-        return passphraseDialog.showAndWait();
+        return CoinScoped.outsideScope(passphraseDialog::showAndWait);
     }
 }

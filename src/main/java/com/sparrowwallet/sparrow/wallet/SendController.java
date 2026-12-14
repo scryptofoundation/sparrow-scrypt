@@ -413,7 +413,9 @@ public class SendController extends WalletFormController implements Initializabl
             updateMaxClearButtons(utxoSelectorProperty.get(), txoFilter);
         });
 
-        walletTransactionProperty.addListener((observable, oldValue, walletTransaction) -> {
+        //As the wallet's own coin: the transaction is set by a service's call back, which does not come through the event bus, and also for a
+        //Send tab behind another coin's tab, whose fee rate unit, fiat fee and diagram would otherwise be worded as the coin in front
+        walletTransactionProperty.addListener((observable, oldValue, walletTransaction) -> asWalletCoin(() -> {
             setEffectiveFeeRate(walletTransaction);
             if(walletTransaction != null) {
                 setPayments(walletTransaction.getPayments().stream().filter(payment -> payment.getType() != Payment.Type.FAKE_MIX).collect(Collectors.toList()));
@@ -435,7 +437,7 @@ public class SendController extends WalletFormController implements Initializabl
             updatePrivacyAnalysis(walletTransaction);
             createButton.setDisable(walletTransaction == null || isInsufficientFeeRate());
             notificationButton.setDisable(walletTransaction == null || isInsufficientFeeRate() || !AppServices.isConnected(getWalletForm().getWallet().getCoin()));
-        });
+        }));
 
         transactionDiagram.sceneProperty().addListener((observable, oldScene, newScene) -> {
             if(oldScene == null && newScene != null) {

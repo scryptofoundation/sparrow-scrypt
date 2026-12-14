@@ -21,7 +21,7 @@ import org.slf4j.LoggerFactory;
 import java.util.*;
 import java.util.stream.Collectors;
 
-public class TransactionEntry extends Entry implements Comparable<TransactionEntry> {
+public class TransactionEntry extends Entry implements Comparable<TransactionEntry>, com.sparrowwallet.sparrow.CoinScoped {
     private static final Logger log = LoggerFactory.getLogger(TransactionEntry.class);
 
     private final Wallet owningWallet;
@@ -302,6 +302,12 @@ public class TransactionEntry extends Entry implements Comparable<TransactionEnt
         } catch(IllegalArgumentException e) {
             //Already unregistered once fully confirmed, or never registered because it was fully confirmed when adopted
         }
+    }
+
+    //An entry following the chain tip counts its confirmations as its wallet's coin, whatever coin's tab is in front
+    @Override
+    public com.sparrowwallet.drongo.Coin getEventCoin() {
+        return getWallet() == null ? null : getWallet().getCoin();
     }
 
     @Subscribe

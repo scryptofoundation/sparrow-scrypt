@@ -26,10 +26,17 @@ import javafx.scene.input.ClipboardContent;
 
 import java.util.List;
 
-public abstract class TransactionFormController extends BaseController {
+public abstract class TransactionFormController extends BaseController implements com.sparrowwallet.sparrow.CoinScoped {
     private static final int MAX_PIE_SEGMENTS = 200;
 
     protected abstract TransactionForm getTransactionForm();
+
+    //The views inside a transaction tab are of the coin the tab was opened for, as the tab's own controller is
+    @Override
+    public com.sparrowwallet.drongo.Coin getEventCoin() {
+        TransactionForm transactionForm = getTransactionForm();
+        return transactionForm == null || transactionForm.getTransactionData() == null ? null : transactionForm.getTransactionData().getCoin();
+    }
 
     protected void addPieData(PieChart pie, List<TransactionOutput> outputs) {
         ObservableList<PieChart.Data> outputsPieData = FXCollections.observableArrayList();
