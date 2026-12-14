@@ -44,11 +44,22 @@ public class CoinScopedEventBus extends EventBus {
 
     private final Map<Class<?>, CopyOnWriteArrayList<Handler>> handlers = new ConcurrentHashMap<>();
 
+    //The classes of CoinScoped subscribers found with no coin at a delivery, each logged the first time
+    private final Set<String> noCoinSubscribers = ConcurrentHashMap.newKeySet();
+
     private final ThreadLocal<Queue<Delivery>> queue = ThreadLocal.withInitial(ArrayDeque::new);
     private final ThreadLocal<Boolean> delivering = ThreadLocal.withInitial(() -> false);
 
     private static final Map<Class<?>, List<Method>> SUBSCRIBER_METHODS = new ConcurrentHashMap<>();
     private static final Map<Class<?>, List<Class<?>>> EVENT_TYPES = new ConcurrentHashMap<>();
+
+    /**
+     * The classes of the views that were handed an event while they named no coin, which were then handed it as the poster stood. A view
+     * is of no coin for a moment while it is being put together; one that stays so is a view the scoping does not reach.
+     */
+    public Set<String> getSubscribersHandedAnEventWithNoCoin() {
+        return Set.copyOf(noCoinSubscribers);
+    }
 
     @Override
     public void register(Object subscriber) {
@@ -110,7 +121,7 @@ public class CoinScopedEventBus extends EventBus {
     private Map<Class<?>, List<Handler>> handlersOf(Object subscriber) {
         Map<Class<?>, List<Handler>> byEventType = new LinkedHashMap<>();
         for(Method method : subscriberMethodsOf(subscriber.getClass())) {
-            byEventType.computeIfAbsent(method.getParameterTypes()[0], eventType -> new ArrayList<>()).add(new Handler(subscriber, method));
+            byEventType.computeIfAbsent(method.getParameterTypes()[0], eventType -> new ArrayList<>()).add(new Handler(subscriber, method, noCoinSubscribers));
         }
 
         return byEventType;
@@ -157,10 +168,12 @@ public class CoinScopedEventBus extends EventBus {
         private final Object subscriber;
         private final Method method;
         private final boolean concurrent;
+        private final Set<String> noCoinSubscribers;
 
-        private Handler(Object subscriber, Method method) {
+        private Handler(Object subscriber, Method method, Set<String> noCoinSubscribers) {
             this.subscriber = subscriber;
             this.method = method;
+            this.noCoinSubscribers = noCoinSubscribers;
             this.concurrent = method.isAnnotationPresent(AllowConcurrentEvents.class);
             try {
                 method.setAccessible(true);
@@ -200,6 +213,10 @@ public class CoinScopedEventBus extends EventBus {
                 }
             }
             if(coin == null) {
+                if(subscriber instanceof CoinScoped && noCoinSubscribers.add(subscriber.getClass().getName())) {
+                    log.warn("A view of " + subscriber.getClass().getName() + " named no coin when handed " + event.getClass().getSimpleName()
+                            + ", and was handed it as the coin in front. Said once for this class.");
+                }
                 invoke(event);
                 return;
             }

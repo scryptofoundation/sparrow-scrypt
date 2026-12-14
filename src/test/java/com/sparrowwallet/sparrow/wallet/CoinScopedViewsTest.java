@@ -96,6 +96,20 @@ public class CoinScopedViewsTest {
     }
 
     @Test
+    public void aPaymentRowOfTheSendTabIsOfItsSendTabsWalletsCoin() {
+        //A payment row is never given a wallet form of its own: it reaches its wallet through the Send tab it sits in
+        PaymentController payment = new PaymentController();
+        Assertions.assertNull(payment.getEventCoin(), "a row not yet placed in a Send tab is of no coin");
+
+        SendController send = new SendController();
+        payment.setSendController(send);
+        Assertions.assertNull(payment.getEventCoin(), "nor is one whose Send tab has no wallet yet");
+
+        send.walletForm = new WalletForm(null, walletOf(Coin.PEPECOIN));
+        Assertions.assertEquals(Coin.PEPECOIN, payment.getEventCoin());
+    }
+
+    @Test
     public void aBackgroundWalletViewWordsATickerAndAnAddressAsItsOwnCoin() {
         //The three are worded differently, or the comparison below would show nothing
         Assertions.assertEquals(3, Set.of(wordedAs(Coin.PEPECOIN), wordedAs(Coin.DOGECOIN), worded()).size());

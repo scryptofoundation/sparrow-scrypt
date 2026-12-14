@@ -146,6 +146,22 @@ public class CoinScopedEventBusTest {
     }
 
     @Test
+    public void aViewHandedAnEventWhileItHasNoCoinIsKeptOnRecord() {
+        //A view that never names its coin is handed every event as the coin in front, which is the fault the scoping is there to end. The
+        //bus keeps the classes it found so, and logs each once, so that a run of the app shows any view the scoping does not reach
+        CoinScopedEventBus bus = new CoinScopedEventBus();
+        bus.register(new WalletView(Coin.PEPECOIN));
+        bus.register(new MainWindow());
+        bus.post(new BalanceChanged());
+        Assertions.assertEquals(java.util.Set.of(), bus.getSubscribersHandedAnEventWithNoCoin(), "neither a view with a coin nor a subscriber of no coin is one");
+
+        bus.register(new WalletView(null));
+        bus.post(new BalanceChanged());
+        bus.post(new BalanceChanged());
+        Assertions.assertEquals(java.util.Set.of(WalletView.class.getName()), bus.getSubscribersHandedAnEventWithNoCoin());
+    }
+
+    @Test
     public void aWalletViewThatThrowsStillLeavesTheThreadAsItWas() {
         EventBus bus = new CoinScopedEventBus();
         WalletView pepecoinView = new WalletView(Coin.PEPECOIN);

@@ -531,7 +531,9 @@ public class SendController extends WalletFormController implements Initializabl
             List<Payment> payments = getPayments();
             if(payments.size() == 3) {
                 ConfirmationAlert confirmationAlert = new ConfirmationAlert("Open Send To Many?", "Open the Tools > Send To Many dialog to add multiple payments?", ButtonType.NO, ButtonType.YES);
-                Optional<ButtonType> optType = confirmationAlert.showAndWait();
+                //Reached also from an event (coins sent to this tab to spend), which this view handles as its wallet's coin: the question
+                //waits outside that scope, so the window is not held to this coin while it is up
+                Optional<ButtonType> optType = com.sparrowwallet.sparrow.CoinScoped.outsideScope(confirmationAlert::showAndWait);
                 if(confirmationAlert.isDontAskAgain() && optType.isPresent()) {
                     Config.get().setSuggestSendToMany(optType.get() == ButtonType.YES);
                 }

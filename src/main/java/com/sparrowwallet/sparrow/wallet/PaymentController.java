@@ -341,6 +341,13 @@ public class PaymentController extends WalletFormController implements Initializ
         this.validationSupport = sendController.getValidationSupport();
     }
 
+    //A payment row is given no wallet form of its own, and reaches its wallet through the Send tab it sits in: so does the coin it handles
+    //the app's events as. Left to the form it was never given it named no coin, and was handed every event as the coin in front
+    @Override
+    public com.sparrowwallet.drongo.Coin getEventCoin() {
+        return sendController == null ? null : sendController.getEventCoin();
+    }
+
     @Override
     public void initializeView() {
         updateOpenWallets();

@@ -1253,6 +1253,17 @@ public class AppController implements Initializable {
      * which was seen with Dingocoin's for some seconds at a time. Here they are painted as the coin in front whatever the thread stands as,
      * with that coin's own height, and the call that came in as another coin is logged with its stack so its source can be found.
      */
+    //The last changes of the coin in front, each with its time and the tab that made it. Kept to be said with the two warnings that guard
+    //the connection label, so that a log holding either also holds how the window came to the coin it was on
+    private final Deque<String> coinChanges = new ArrayDeque<>();
+
+    private void noteCoinChange(com.sparrowwallet.drongo.Coin newCoin, String tabName) {
+        coinChanges.addLast(java.time.LocalTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS) + " " + com.sparrowwallet.drongo.Coin.getGlobal() + " to " + newCoin + " by tab " + tabName);
+        while(coinChanges.size() > 8) {
+            coinChanges.removeFirst();
+        }
+    }
+
     private void asCoinInFront(Integer currentBlockHeight, java.util.function.Consumer<Integer> paint) {
         com.sparrowwallet.drongo.Coin frontCoin = com.sparrowwallet.drongo.Coin.getGlobal();
         com.sparrowwallet.drongo.Coin standingCoin = com.sparrowwallet.drongo.Coin.getScoped();
@@ -1261,8 +1272,8 @@ public class AppController implements Initializable {
             return;
         }
 
-        log.warn("The connection label was asked for while the thread stood as " + standingCoin + " with " + frontCoin + " in front. Shown for " + frontCoin + ".",
-                new Exception("Call stack"));
+        log.warn("The connection label was asked for while the thread stood as " + standingCoin + " with " + frontCoin + " in front. Shown for " + frontCoin
+                + ". Recent changes of the coin in front: " + coinChanges, new Exception("Call stack"));
         Integer frontHeight = AppServices.getCurrentBlockHeight(frontCoin);
         CoinScoped.inScope(frontCoin, () -> paint.accept(frontHeight));
     }
@@ -3609,7 +3620,8 @@ public class AppController implements Initializable {
             //one of its sub tabs is selected, which can happen while it is behind another tab: acted on, that made a background wallet's coin
             //the active coin of the whole window. Logged with its stack, since nothing is known to select a sub tab of a tab that is behind
             if(event.getTab() != tabs.getSelectionModel().getSelectedItem()) {
-                log.warn("Tab " + event.getTabName() + " announced a selection while it is not the tab in front. Ignored.", new Exception("Call stack"));
+                log.warn("Tab " + event.getTabName() + " announced a selection while it is not the tab in front. Ignored. Recent changes of the coin in front: "
+                        + coinChanges, new Exception("Call stack"));
                 return;
             }
 
@@ -3626,6 +3638,7 @@ public class AppController implements Initializable {
                 //Like a wallet tab, a transaction tab makes its own coin the active one
                 com.sparrowwallet.drongo.Coin transactionCoin = transactionTabData.getCoin();
                 if(transactionCoin != null && transactionCoin != com.sparrowwallet.drongo.Coin.getGlobal()) {
+                    noteCoinChange(transactionCoin, tabName);
                     com.sparrowwallet.drongo.Coin.set(transactionCoin);
                     EventManager.get().post(new ActiveCoinChangedEvent(transactionCoin));
                 }
@@ -3652,6 +3665,7 @@ public class AppController implements Initializable {
                     //Compare against the global coin, not Coin.get() - this can fire inside addWalletTab's scope.
                     com.sparrowwallet.drongo.Coin walletCoin = walletTabData.getWallet().getCoin();
                     if(walletCoin != com.sparrowwallet.drongo.Coin.getGlobal()) {
+                        noteCoinChange(walletCoin, tabName);
                         com.sparrowwallet.drongo.Coin.set(walletCoin);
                         EventManager.get().post(new ActiveCoinChangedEvent(walletCoin));
                     }
