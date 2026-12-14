@@ -239,7 +239,7 @@ public class TransactionDiagramLabel extends HBox {
         WalletNode toNode = payment instanceof WalletNodePayment walletNodePayment ? walletNodePayment.getWalletNode() : null;
 
         Glyph glyph = GlyphUtils.getOutputGlyph(walletTx, payment);
-        String text = (toNode != null || spConsolidation ? "Consolidate " : (toWallet == null ? "Pay " : "Receive ")) + transactionDiagram.getCoinValue(payment.getAmount()) + " to " + payment;
+        String text = (toNode != null || spConsolidation ? "Consolidate " : (toWallet == null ? "Pay " : "Receive ")) + getValue(transactionDiagram, payment.getAmount()) + " to " + payment;
 
         return getOutputLabel(glyph, text);
     }
@@ -248,14 +248,14 @@ public class TransactionDiagramLabel extends HBox {
         WalletTransaction walletTx = transactionDiagram.getWalletTransaction();
 
         Glyph glyph = GlyphUtils.getChangeGlyph();
-        String text = "Change of " + transactionDiagram.getCoinValue(changeOutput.getValue()) + " to " + walletTx.getChangeAddress(changeOutput.getWalletNode()).toString();
+        String text = "Change of " + getValue(transactionDiagram, changeOutput.getValue()) + " to " + walletTx.getChangeAddress(changeOutput.getWalletNode()).toString();
 
         return getOutputLabel(glyph, text);
     }
 
     private OutputLabel getOutputLabel(TransactionDiagram transactionDiagram, WalletTransaction.SilentPaymentChangeOutput spChangeOutput) {
         Glyph glyph = GlyphUtils.getChangeGlyph();
-        String text = "Change of " + transactionDiagram.getCoinValue(spChangeOutput.getSilentPayment().getAmount()) + " to " + spChangeOutput.getSilentPayment();
+        String text = "Change of " + getValue(transactionDiagram, spChangeOutput.getSilentPayment().getAmount()) + " to " + spChangeOutput.getSilentPayment();
 
         return getOutputLabel(glyph, text);
     }
@@ -269,9 +269,14 @@ public class TransactionDiagramLabel extends HBox {
         Glyph glyph = GlyphUtils.getFeeGlyph();
         UnitFormat format = Config.get().getUnitFormat() == null ? UnitFormat.DOT : Config.get().getUnitFormat();
         String percentage = walletTx.getFeePercentage() < 0.0001d ? "<" + format.formatDecimalValue(0.01, 2) : format.formatDecimalValue(walletTx.getFeePercentage() * 100.0, 2);
-        String text = "Fee of " + transactionDiagram.getCoinValue(walletTx.getFee()) + " (" + percentage + "%)";
+        String text = "Fee of " + transactionDiagram.getCoinValue(walletTx.getFee()) + " (" + FiatText.feeDetail(percentage, transactionDiagram.getFiatValue(walletTx.getFee())) + ")";
 
         return getOutputLabel(glyph, text);
+    }
+
+    //An amount as it reads in a line under the diagram: in the coin, and where a rate is known with its fiat value after it
+    private static String getValue(TransactionDiagram transactionDiagram, long amount) {
+        return FiatText.beside(transactionDiagram.getCoinValue(amount), transactionDiagram.getFiatValue(amount));
     }
 
     private OutputLabel getOutputLabel(Glyph glyph, String text) {

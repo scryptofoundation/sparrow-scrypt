@@ -7,6 +7,7 @@
 <?import javafx.scene.chart.PieChart?>
 <?import com.sparrowwallet.sparrow.control.CopyableLabel?>
 <?import com.sparrowwallet.sparrow.control.CopyableCoinLabel?>
+<?import com.sparrowwallet.sparrow.control.FiatLabel?>
 
 <GridPane hgap="10.0" vgap="10.0" styleClass="tx-pane" stylesheets="@inputs.css, @transaction.css, @../general.css" xmlns="http://javafx.com/javafx/10.0.2-internal" xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.sparrowwallet.sparrow.transaction.InputsController">
     <padding>
@@ -25,7 +26,7 @@
                 <CopyableLabel fx:id="count" />
             </Field>
             <Field text="Total:">
-                <CopyableCoinLabel fx:id="total" />
+                <CopyableCoinLabel fx:id="total" /><FiatLabel fx:id="fiatTotal" />
             </Field>
         </Fieldset>
     </Form>

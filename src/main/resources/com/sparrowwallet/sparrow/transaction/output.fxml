@@ -13,6 +13,7 @@
 <?import javafx.geometry.Insets?>
 <?import com.sparrowwallet.sparrow.control.CopyableLabel?>
 <?import com.sparrowwallet.sparrow.control.CopyableCoinLabel?>
+<?import com.sparrowwallet.sparrow.control.FiatLabel?>
 <?import com.sparrowwallet.sparrow.control.AddressLabel?>
 <?import com.sparrowwallet.sparrow.control.ScriptArea?>
 
@@ -31,7 +32,7 @@
     <Form GridPane.columnIndex="0" GridPane.columnSpan="2" GridPane.rowIndex="0" styleClass="narrow-labels">
         <Fieldset fx:id="outputFieldset" inputGrow="SOMETIMES" text="Output">
             <Field text="Sends:">
-                <CopyableCoinLabel fx:id="value"/>
+                <CopyableCoinLabel fx:id="value"/><FiatLabel fx:id="fiatValue" />
                 <CopyableLabel fx:id="to" text="to" />
                 <AddressLabel fx:id="address" />
             </Field>

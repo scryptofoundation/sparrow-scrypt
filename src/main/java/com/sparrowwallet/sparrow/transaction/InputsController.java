@@ -31,6 +31,9 @@ public class InputsController extends TransactionFormController implements Initi
     private CopyableCoinLabel total;
 
     @FXML
+    private com.sparrowwallet.sparrow.control.FiatLabel fiatTotal;
+
+    @FXML
     private CopyableLabel signatures;
 
     @FXML
@@ -54,6 +57,7 @@ public class InputsController extends TransactionFormController implements Initi
     private void initialiseView() {
         Transaction tx = inputsForm.getTransaction();
         count.setText(Integer.toString(tx.getInputs().size()));
+        showFiatValue(total, fiatTotal);
 
         signatures.setText("Unknown");
 

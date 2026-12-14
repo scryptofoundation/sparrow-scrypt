@@ -1437,6 +1437,11 @@ public class AppServices {
         return fiatCurrencyExchangeRates.get(com.sparrowwallet.drongo.Coin.get());
     }
 
+    /** The exchange rate of the given coin, or null where none has been fetched for it yet. */
+    public static CurrencyRate getFiatCurrencyExchangeRate(com.sparrowwallet.drongo.Coin coin) {
+        return coin == null ? null : fiatCurrencyExchangeRates.get(coin);
+    }
+
     public static List<Device> getDevices() {
         return devices == null ? new ArrayList<>() : devices;
     }

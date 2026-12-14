@@ -14,6 +14,7 @@
 <?import com.sparrowwallet.sparrow.control.CopyableLabel?>
 <?import com.sparrowwallet.sparrow.control.IdLabel?>
 <?import com.sparrowwallet.sparrow.control.CopyableCoinLabel?>
+<?import com.sparrowwallet.sparrow.control.FiatLabel?>
 <?import javafx.scene.control.Button?>
 <?import org.controlsfx.glyphfont.Glyph?>
 <?import javafx.scene.control.ComboBox?>
@@ -167,7 +168,7 @@
                 <Form GridPane.columnIndex="1" GridPane.rowIndex="2" styleClass="details-lower">
                     <Fieldset text="Fee" inputGrow="SOMETIMES">
                         <Field text="Amount:" accessibleText="Fee amount:">
-                            <CopyableCoinLabel fx:id="fee" />
+                            <CopyableCoinLabel fx:id="fee" /><FiatLabel fx:id="fiatFee" />
                         </Field>
                         <Field text="Rate:" accessibleText="Fee rate:">
                             <CopyableLabel fx:id="feeRate" />

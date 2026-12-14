@@ -176,6 +176,9 @@ public class HeadersController extends TransactionFormController implements Init
     private CopyableCoinLabel fee;
 
     @FXML
+    private FiatLabel fiatFee;
+
+    @FXML
     private CopyableLabel feeRate;
 
     @FXML
@@ -298,6 +301,7 @@ public class HeadersController extends TransactionFormController implements Init
         Transaction tx = headersForm.getTransaction();
 
         updateTxId();
+        showFiatValue(fee, fiatFee);
 
         version.setValueFactory(new IntegerSpinner.ValueFactory(1, 3, (int)tx.getVersion()));
         version.valueProperty().addListener((obs, oldValue, newValue) -> {
@@ -1927,6 +1931,20 @@ public class HeadersController extends TransactionFormController implements Init
             blockHeightField.setVisible(false);
             blockTimestampField.setVisible(false);
             signedByField.setVisible(false);
+        }
+    }
+
+    //The rate the lines under the diagram were last worded at
+    private Double diagramFiatRate;
+
+    @Subscribe
+    public void exchangeRatesUpdated(ExchangeRatesUpdatedEvent event) {
+        //The lines under the diagram give each amount's fiat value, which is worded when the diagram is drawn: drawn again where the rate of
+        //the transaction's coin has changed, and not otherwise, since a redraw puts the lines back to the first
+        if(isTransactionCoin(event.getCoin()) && event.getCurrencyRate() != null && transactionDiagram.getWalletTransaction() != null
+                && !Objects.equals(diagramFiatRate, event.getCurrencyRate().getBtcRate())) {
+            diagramFiatRate = event.getCurrencyRate().getBtcRate();
+            transactionDiagram.update(transactionDiagram.getWalletTransaction());
         }
     }
 

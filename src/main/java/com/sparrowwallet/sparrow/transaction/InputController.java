@@ -48,6 +48,9 @@ public class InputController extends TransactionFormController implements Initia
     private CopyableCoinLabel spends;
 
     @FXML
+    private FiatLabel fiatSpends;
+
+    @FXML
     private CopyableLabel from;
 
     @FXML
@@ -123,6 +126,7 @@ public class InputController extends TransactionFormController implements Initia
     public void initializeView() {
         TransactionInput txInput = inputForm.getTransactionInput();
         PSBTInput psbtInput = inputForm.getPsbtInput();
+        showFiatValue(spends, fiatSpends);
 
         inputForm.signingWalletProperty().addListener((observable, oldValue, signingWallet) -> {
             updateInputLegendFromWallet(txInput, signingWallet);

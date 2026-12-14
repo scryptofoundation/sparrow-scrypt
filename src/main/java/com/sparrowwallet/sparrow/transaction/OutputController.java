@@ -33,6 +33,9 @@ public class OutputController extends TransactionFormController implements Initi
     private CopyableCoinLabel value;
 
     @FXML
+    private FiatLabel fiatValue;
+
+    @FXML
     private CopyableLabel to;
 
     @FXML
@@ -60,6 +63,7 @@ public class OutputController extends TransactionFormController implements Initi
 
     public void initializeView() {
         TransactionOutput txOutput = outputForm.getTransactionOutput();
+        showFiatValue(value, fiatValue);
 
         outputForm.signingWalletProperty().addListener((observable, oldValue, signingWallet) -> {
             updateOutputLegendFromWallet(txOutput, signingWallet);

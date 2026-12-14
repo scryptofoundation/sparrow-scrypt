@@ -1,6 +1,6 @@
 package com.sparrowwallet.sparrow.control;
 
-import com.sparrowwallet.drongo.protocol.Transaction;
+import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.sparrow.UnitFormat;
 import com.sparrowwallet.sparrow.CurrencyRate;
 import com.sparrowwallet.sparrow.io.Config;
@@ -11,7 +11,6 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 
-import java.math.BigDecimal;
 import java.util.Currency;
 
 public class FiatLabel extends CopyableLabel {
@@ -97,12 +96,9 @@ public class FiatLabel extends CopyableLabel {
                 return;
             }
 
-            BigDecimal satsBalance = BigDecimal.valueOf(balance);
-            BigDecimal btcBalance = satsBalance.divide(BigDecimal.valueOf(Transaction.SATOSHIS_PER_BITCOIN));
-            BigDecimal fiatBalance = btcBalance.multiply(BigDecimal.valueOf(getBtcRate()));
-
-            String label = getCurrency().getSymbol() + " " + unitFormat.formatCurrencyValue(fiatBalance.doubleValue());
-            tooltip.setText("1 LTC = " + getCurrency().getSymbol() + " " + unitFormat.formatCurrencyValue(getBtcRate()));
+            String label = FiatText.value(unitFormat, getCurrency(), getBtcRate(), balance);
+            //The rate is of the coin the label is being worded as: its wallet's or its transaction's, whose views handle events as their own coin
+            tooltip.setText(FiatText.rate(unitFormat, getCurrency(), getBtcRate(), Coin.get()));
 
             setText(label);
             setTooltip(tooltip);

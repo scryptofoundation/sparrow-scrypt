@@ -603,6 +603,16 @@ public class TransactionDiagram extends GridPane {
         return format.formatSatsValue(amount) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel();
     }
 
+    //The fiat value of an amount of the transaction's coin, for the lines of text under the diagram. Null where amounts are hidden, no exchange
+    //source is set, or no rate is known for the coin
+    String getFiatValue(long amount) {
+        if(Config.get().isHideAmounts() || Config.get().getExchangeSource() == ExchangeSource.NONE) {
+            return null;
+        }
+
+        return FiatText.valueOrNull(Config.get().getUnitFormat(), AppServices.getFiatCurrencyExchangeRate(), amount);
+    }
+
     private Pane getInputsLines(List<Map<BlockTransactionHashIndex, WalletNode>> displayedUtxoSets) {
         Map<BlockTransactionHashIndex, WalletNode> displayedUtxos = new LinkedHashMap<>();
         displayedUtxoSets.forEach(displayedUtxos::putAll);

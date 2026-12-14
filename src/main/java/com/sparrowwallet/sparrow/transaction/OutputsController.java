@@ -28,6 +28,9 @@ public class OutputsController extends TransactionFormController implements Init
     private CopyableCoinLabel total;
 
     @FXML
+    private com.sparrowwallet.sparrow.control.FiatLabel fiatTotal;
+
+    @FXML
     private PieChart outputsPie;
 
     @Override
@@ -43,6 +46,7 @@ public class OutputsController extends TransactionFormController implements Init
     private void initialiseView() {
         Transaction tx = outputsForm.getTransaction();
         count.setText(Integer.toString(tx.getOutputs().size()));
+        showFiatValue(total, fiatTotal);
 
         long totalAmt = 0;
         for(TransactionOutput output : tx.getOutputs()) {
