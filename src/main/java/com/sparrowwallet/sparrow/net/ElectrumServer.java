@@ -382,6 +382,7 @@ public class ElectrumServer {
     }
 
     static void clearPreviousServerState(CoinConnection connection) {
+        connection.forgottenCount.incrementAndGet();
         connection.retrievedScriptHashes.clear();
         connection.retrievedTransactions.clear();
         connection.retrievedBlockHeaders.clear();
@@ -394,6 +395,16 @@ public class ElectrumServer {
             syncLock.scriptHashesInitialized = false;
             syncLock.storedProofsChecked = false;
         });
+    }
+
+    /**
+     * Forgets what the server said of every address, as a connection that is made does: a server that pushes is subscribed to afresh, and a web
+     * server is asked of every address again. A read of a wallet's history that is in flight is told by the count, since what it finds on record
+     * afterwards is not what it was told.
+     */
+    static void forgetSubscriptions(CoinConnection connection) {
+        connection.forgottenCount.incrementAndGet();
+        connection.subscribedScriptHashes.clear();
     }
 
     public void connect() throws ServerException {
@@ -779,6 +790,9 @@ public class ElectrumServer {
                     //Taken before the fetch, so an invalidation arriving while this pass runs can be told from one the pass is acting on
                     Set<String> invalidatedBeforeFetch = Set.copyOf(conn().reorgInvalidatedScriptHashes);
                     int reorgsBeforeFetch = conn().reorgCount;
+                    //Taken before the fetch as well: what the server said may be forgotten while this pass runs, see below
+                    CoinConnection connectionBeforeFetch = conn();
+                    int forgottenBeforeFetch = connectionBeforeFetch.forgottenCount.get();
                     Map<String, String> previousScriptHashes = getCalculatedScriptHashes(wallet);
                     Map<WalletNode, Set<BlockTransactionHash>> nodeTransactionMap = (nodes == null ? getHistory(wallet) : getHistory(wallet, nodes));
                     getReferencedTransactions(wallet, nodeTransactionMap);
@@ -788,6 +802,15 @@ public class ElectrumServer {
                     //a payment this pass has just found above the fork. The wallet may have had nothing above it then, and so not have refreshed at all
                     if(conn().reorgCount != reorgsBeforeFetch && invalidateWalletScriptHashesForReorg(conn(), wallet, conn().lastReorgForkHeight)) {
                         EventManager.get().post(new RequestWalletRefreshEvent(wallet));
+                    }
+
+                    //The connection was made again, or changed to another server, while this pass ran, and what the server said of every address was
+                    //forgotten. The statuses on record are then not what this pass was told: there may be none for an address it asked of, or none
+                    //retrieved to compare one against, and that is not the wallet having another history. Nothing is recorded as retrieved and
+                    //nothing is concluded from the comparison. The read the new connection starts asks of every address again
+                    if(conn() != connectionBeforeFetch || connectionBeforeFetch.forgottenCount.get() != forgottenBeforeFetch) {
+                        log.debug("What the server said was forgotten while the history of " + wallet.getFullName() + " was read, leaving its statuses for the next read");
+                        return true;
                     }
 
                     //A node invalidated by a reorg has no retrieved status left to compare against, so it must not count as changed history below
@@ -820,7 +843,9 @@ public class ElectrumServer {
                         }).collect(Collectors.toSet());
                         if(!changedNodes.isEmpty()
                                 && changedNodes.equals(walletNodes.entrySet().stream().filter(entry -> !entry.getValue().isEmpty()).map(Map.Entry::getKey).collect(Collectors.toSet()))
-                                && !conn().sameHeightTxioScriptHashes.containsAll(changedNodes.stream().map(ElectrumServer::getScriptHash).collect(Collectors.toSet()))) {
+                                && !conn().sameHeightTxioScriptHashes.containsAll(changedNodes.stream().map(ElectrumServer::getScriptHash).collect(Collectors.toSet()))
+                                //Asked again here, since the statuses just compared were read after the check above
+                                && connectionBeforeFetch.forgottenCount.get() == forgottenBeforeFetch) {
                             //All used nodes on a non-empty wallet have changed history. Abort and trigger a full refresh.
                             log.info("All used nodes on a non-empty wallet have changed history. Triggering a full wallet refresh.");
                             throw new AllHistoryChangedException();
@@ -4089,7 +4114,7 @@ public class ElectrumServer {
                                     }
                                 }
                                 initializeTip(tip);
-                                connection.subscribedScriptHashes.clear();
+                                forgetSubscriptions(connection);
                                 connection.latestRecent = null;
                             } else {
                                 tip = new BlockHeaderTip();
@@ -4212,7 +4237,7 @@ public class ElectrumServer {
                 BlockHeaderTip tip = electrumServer.subscribeBlockHeaders();
                 esploraTipHeight = tip.height;
                 if(subscribe) {
-                    connection.subscribedScriptHashes.clear();
+                    forgetSubscriptions(connection);
                 }
 
                 Map<Integer, Double> blockTargetFeeRates = electrumServer.getFeeEstimates(AppServices.TARGET_BLOCKS_RANGE, true);

@@ -61,6 +61,10 @@ public class CoinConnection {
     //Counts the rewinds of the header store, so that a proof can tell whether one happened while it was being obtained. Written under headerSyncLock
     volatile int reorgCount;
 
+    //Counts each time what the server said of every address is forgotten: where the connection is made again, and where it changes to another
+    //server. A read of a wallet's history that one of these falls inside compares what the wallet holds against nothing
+    final java.util.concurrent.atomic.AtomicInteger forgottenCount = new java.util.concurrent.atomic.AtomicInteger();
+
     //The deepest fork point the store has been rewound to this session, or that a wallet loaded in it was found to hold a proof from above, at or above
     //which a stored height may have been proven against an orphaned header. Written only under headerSyncLock, which is what makes the min atomic;
     //volatile is for the readers that do not take it
