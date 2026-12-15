@@ -157,7 +157,7 @@ public class MwebServer {
                         .setFeeRatePerKb((long)Math.ceil(feeRate * 1000))
                         .build());
                 try {
-                    psbt = PSBT.fromString(resp.getPsbtB64());
+                    psbt = readAnswer(psbt, resp.getPsbtB64());
                 } catch (PSBTParseException _) {
                 }
                 var psbtInput = psbt.getPsbtInputs().getLast();
@@ -182,11 +182,21 @@ public class MwebServer {
                     .setFeeRatePerKb((long)Math.ceil(feeRate * 1000))
                     .build());
             try {
-                psbt = PSBT.fromString(resp.getPsbtB64());
+                psbt = readAnswer(psbt, resp.getPsbtB64());
             } catch (PSBTParseException _) {
             }
         }
         return psbt;
+    }
+
+    /**
+     * Reads a PSBT the daemon answered with. Every answer comes through here: the daemon hands back the account keys of the PSBT it was
+     * sent with their master fingerprints reversed, so the ones that were sent are kept (MwebUtils.psbtKeepAccountKeys).
+     */
+    private static PSBT readAnswer(PSBT sent, String answerBase64) throws PSBTParseException {
+        PSBT answer = PSBT.fromString(answerBase64);
+        MwebUtils.psbtKeepAccountKeys(sent, answer);
+        return answer;
     }
 
     public PSBT psbtAddIO(PSBT psbt, WalletTransaction transaction, double feeRate) {
@@ -214,7 +224,7 @@ public class MwebServer {
                 .setScanSecret(ByteString.copyFrom(keystore.getMwebScanPrivateKey().getPrivKeyBytes()))
                 .setSpendSecret(ByteString.copyFrom(spendKey.getPrivKeyBytes()))
                 .build());
-        var psbt2 = PSBT.fromString(resp.getPsbtB64());
+        var psbt2 = readAnswer(psbt, resp.getPsbtB64());
         MwebUtils.psbtCopy(psbt, psbt2);
         return psbt2;
     }
