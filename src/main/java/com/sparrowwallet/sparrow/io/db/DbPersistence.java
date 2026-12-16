@@ -1192,7 +1192,7 @@ public class DbPersistence implements Persistence {
             boolean samePath = Path.of(h2Name + Constants.SUFFIX_MV_FILE).equals(getRealPath(dbPath));
             if(Files.isSymbolicLink(dbPath) && (!Files.exists(dbPath) || !samePath)) {
                 throw new StorageException("Wallet file " + dbFile.getName() + " is a link to a file that cannot be opened as a wallet");
-            } else if(!h2RealPath.equals(h2NamePath) && !(Files.exists(dbPath) && isSameEntry(h2NamePath, h2RealPath))) {
+            } else if(!h2RealPath.toString().equals(h2NamePath.toString()) && !(Files.exists(dbPath) && isSameEntry(h2NamePath, h2RealPath))) {
                 throw new StorageException("Wallet file " + dbFile.getName() + " cannot be opened while " + h2NamePath.getFileName() + " is in the same folder");
             } else if(!samePath) {
                 throw new StorageException("Wallet file path contains invalid characters");
@@ -1208,7 +1208,13 @@ public class DbPersistence implements Persistence {
     private boolean isSameEntry(Path path, Path realPath) {
         try {
             Object fileKey = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey();
-            return fileKey != null && Objects.equals(path.getParent(), realPath.getParent())
+            if(fileKey == null) {
+                //Windows has no file key: the entry is the same when it is not a link and only the case of its name differs
+                return Objects.equals(path.getParent(), realPath.getParent()) && !Files.isSymbolicLink(path)
+                        && path.getFileName().toString().equalsIgnoreCase(realPath.getFileName().toString()) && Files.isSameFile(path, realPath);
+            }
+
+            return Objects.equals(path.getParent(), realPath.getParent())
                     && fileKey.equals(Files.readAttributes(realPath, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS).fileKey());
         } catch(IOException e) {
             return false;
