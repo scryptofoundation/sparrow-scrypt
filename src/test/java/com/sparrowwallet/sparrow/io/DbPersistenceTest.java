@@ -178,6 +178,31 @@ public class DbPersistenceTest {
     }
 
     @Test
+    public void walletLoadsThroughAPathInAnotherCase() throws Exception {
+        Path folder = Files.createDirectory(tempDir.resolve("Wallets Home"));
+        Assumptions.assumeTrue(Files.exists(tempDir.resolve("wallets home")), "The file system is case sensitive");
+
+        Storage storage = new Storage(PersistenceType.DB, folder.resolve("Cake Wallet Doge." + PersistenceType.DB.getExtension()).toFile());
+        storage.setKeyDeriver(new Argon2KeyDeriver());
+        storage.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
+        storage.saveWallet(createWallet("Cake Wallet Doge"));
+        storage.closeAndWait();
+
+        //The settings file can hold a wallet's path in another case than the folder and file have on disk
+        Storage loaded = new Storage(PersistenceType.DB, tempDir.resolve("WALLETS HOME").resolve("cake wallet doge." + PersistenceType.DB.getExtension()).toFile());
+        try {
+            Assertions.assertTrue(loaded.loadUnencryptedWallet().getWallet().isValid());
+        } finally {
+            loaded.closeAndWait();
+        }
+
+        try(Stream<Path> paths = Files.list(folder)) {
+            Assertions.assertEquals(List.of("Cake Wallet Doge." + PersistenceType.DB.getExtension()),
+                    paths.map(path -> path.getFileName().toString()).filter(name -> name.endsWith(PersistenceType.DB.getExtension())).toList());
+        }
+    }
+
+    @Test
     public void backslashInWalletFileNameRejected() throws Exception {
         Assumptions.assumeTrue(File.separatorChar == '/', "A backslash is only part of a file name where it is not the separator");
         Assertions.assertThrows(StorageException.class, () -> createUnencryptedWallet("a\\b"));
