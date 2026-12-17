@@ -8,7 +8,7 @@ The [wiki](../../wiki) has a guide to every part of the app.
 
 ## Status: beta
 
-Current version: **2.5.7 beta 10** (tag `scrypt-v2.5.7-beta.10`), based on Sparrow Wallet 2.5.7 and the fixes made to it since.
+Current version: **2.5.7 beta 11** (tag `scrypt-v2.5.7-beta.11`), based on Sparrow Wallet 2.5.7 and the fixes made to it since.
 
 Sparrow-Scrypt is in public testing. Expect bugs. Use test coins where you can and small amounts where you can't, and never put a seed that holds real savings into a beta build.
 
@@ -63,7 +63,7 @@ With Server set to Public Server, each coin connects to one of these. You can po
 | Litecoin | Electrum: ltc.aftrek.org, electrum-ltc.bysh.me, electrum1.cipig.net, backup.electrum-ltc.org, l.fem.sh, fallacy.fiatfaucet.com, electrum.jhoenicke.de, electrum.jochen-hoenicke.de, electrum.petrkr.net, ltc.rentonisk.com, electrum.ltc.xurious.com | Electrum: electrum-ltc.bysh.me, electrum.ltc.xurious.com |
 | Dogecoin | Electrum: doge.electrum1.cipig.net, doge.electrum2.cipig.net, dogecoin.stackwallet.com, doge.aftrek.org | None |
 | Dingocoin | Electrum: seed1.dingocoin.com, seed3.dingocoin.com, elecx2.kmsoftware.org | None |
-| Pepecoin | Esplora: peppool.space | Esplora: pepe-testnet-api.nintondo.io |
+| Pepecoin | Esplora: pepe-mainnet-api.nintondo.io, then peppool.space | Esplora: pepe-testnet-api.nintondo.io |
 | Junkcoin | Esplora: junk-api.s3na.xyz, explorer.junk-coin.com (read only, cannot broadcast) | Esplora: jkc-testnet-api.s3na.xyz |
 | Luckycoin | Esplora: luckyscan.org | None |
 | Bellscoin | Esplora: api.nintondo.io | None |
