@@ -43,6 +43,8 @@ public enum PublicElectrumServer {
     //served via EsploraServerRpc rather than the Electrum protocol (see ElectrumServer.isEsploraServer).
     //All verified live (tip height responds) on 2026-07-22.
     BELLS_NINTONDO("api.nintondo.io", "https://api.nintondo.io", Coin.BELLSCOIN, Network.MAINNET),
+    //Nintondo first: peppool.space answers 15 requests a minute, which kept a wallet loading for minutes (2026-12-17)
+    PEPE_NINTONDO("pepe-mainnet-api.nintondo.io", "https://pepe-mainnet-api.nintondo.io", Coin.PEPECOIN, Network.MAINNET),
     PEPE_PEPPOOL("peppool.space", "https://peppool.space/api", Coin.PEPECOIN, Network.MAINNET),
     LUCKY_LUCKYSCAN("luckyscan.org", "https://luckyscan.org/api", Coin.LUCKYCOIN, Network.MAINNET),
     //Junkcoin mainnet Esplora (electrs), verified 2026-11-03: tip 1203623, genesis a2effa73... matches, and POST /tx
