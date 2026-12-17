@@ -137,6 +137,11 @@
     -fx-alignment: center-right;
 }
 
+/* What a transfer within the wallet moved, shown where it has no label */
+.label-cell.transfer-note {
+    -fx-font-style: italic;
+}
+
 .label-cell .text-field {
     -fx-padding: 0;
 }

@@ -2,7 +2,11 @@ package com.sparrowwallet.sparrow.control;
 
 import com.sparrowwallet.drongo.wallet.BlockTransactionHash;
 import com.sparrowwallet.drongo.wallet.Persistable;
+import com.sparrowwallet.drongo.BitcoinUnit;
+import com.sparrowwallet.drongo.Coin;
+import com.sparrowwallet.sparrow.io.Config;
 import com.sparrowwallet.sparrow.wallet.Entry;
+import com.sparrowwallet.sparrow.wallet.TransactionEntry;
 import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.beans.property.IntegerProperty;
@@ -43,7 +47,7 @@ class LabelCell extends TextFieldTreeTableCell<Entry, String> implements Confirm
             Entry entry = getTreeTableView().getTreeItem(getIndex()).getValue();
             EntryCell.applyRowStyles(this, entry);
 
-            setText(label);
+            showLabel(label);
             setContextMenu(new LabelContextMenu(entry, label));
 
             double width = label == null || label.length() < 20 ? 0.0 : TextUtils.computeTextWidth(getFont(), label, 0.0D);
@@ -56,6 +60,48 @@ class LabelCell extends TextFieldTreeTableCell<Entry, String> implements Confirm
                 setTooltip(null);
             }
         }
+    }
+
+    /**
+     * Shows the label, or for a transfer within the wallet that has none, what moved: its value in the table is only the fee. The note is display
+     * only. The cell's item stays the label, so editing starts empty and nothing but a typed label is ever stored, copied or exported.
+     */
+    private void showLabel(String label) {
+        getStyleClass().remove("transfer-note");
+        String note = label == null || label.isEmpty() ? getTransferNote() : null;
+        if(note != null) {
+            getStyleClass().add("transfer-note");
+        }
+
+        setText(note != null ? note : label);
+    }
+
+    private String getTransferNote() {
+        TreeItem<Entry> treeItem = getTreeTableView() == null ? null : getTreeTableView().getTreeItem(getIndex());
+        if(treeItem == null || !(treeItem.getValue() instanceof TransactionEntry transactionEntry)) {
+            return null;
+        }
+
+        Long moved = transactionEntry.getSelfTransferValue();
+        if(moved == null) {
+            return null;
+        }
+
+        if(Config.get().isHideAmounts() || !(getTreeTableView() instanceof CoinTreeTable coinTreeTable)) {
+            return TransactionEntry.selfTransferNote(null);
+        }
+
+        //The wallet's own coin, whichever coin's tab is in front
+        Coin coin = transactionEntry.getWallet().getCoin();
+        String amount = BitcoinUnit.BTC.equals(coinTreeTable.getBitcoinUnit()) ? coinTreeTable.getUnitFormat().formatBtcValue(moved) + " " + coin.getTicker()
+                : coinTreeTable.getUnitFormat().formatSatsValue(moved) + " " + coin.getSubunit();
+        return TransactionEntry.selfTransferNote(amount);
+    }
+
+    @Override
+    public void cancelEdit() {
+        super.cancelEdit();
+        showLabel(getItem());
     }
 
     @Override
@@ -109,7 +155,7 @@ class LabelCell extends TextFieldTreeTableCell<Entry, String> implements Confirm
             textField.focusedProperty().addListener((obs, wasFocused, isNowFocused) -> {
                 if (!isNowFocused) {
                     commitEdit(getConverter().fromString(textField.getText()));
-                    setText(getConverter().fromString(textField.getText()));
+                    showLabel(getConverter().fromString(textField.getText()));
                 }
             });
         } catch (Exception e) {

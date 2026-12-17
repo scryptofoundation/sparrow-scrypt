@@ -3,6 +3,7 @@ package com.sparrowwallet.sparrow.wallet;
 import com.google.common.eventbus.Subscribe;
 import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.protocol.HashIndex;
+import com.sparrowwallet.drongo.protocol.Transaction;
 import com.sparrowwallet.drongo.protocol.TransactionInput;
 import com.sparrowwallet.drongo.protocol.TransactionOutput;
 import com.sparrowwallet.drongo.wallet.*;
@@ -117,6 +118,50 @@ public class TransactionEntry extends Entry implements Comparable<TransactionEnt
 
     public boolean isCoinbase() {
         return blockTransaction.getTransaction() != null && !blockTransaction.getTransaction().getInputs().isEmpty() && blockTransaction.getTransaction().getInputs().get(0).isCoinBase();
+    }
+
+    /**
+     * The amount this transaction moved to the wallet's own addresses where it is a transfer within the wallet: every input spends one of its coins
+     * and every output pays one of its addresses, so the entry's value is the fee alone. The outputs paid to receive addresses, or all of them
+     * where none is one. Null for any other transaction.
+     */
+    public Long getSelfTransferValue() {
+        Transaction transaction = blockTransaction.getTransaction();
+        if(transaction == null || transaction.getInputs().isEmpty() || transaction.getOutputs().isEmpty() || isCoinbase()) {
+            return null;
+        }
+
+        long inputs = 0;
+        long outputs = 0;
+        long receiveValue = 0;
+        long outputValue = 0;
+        for(Entry entry : getChildren()) {
+            HashIndexEntry hashIndexEntry = (HashIndexEntry)entry;
+            if(hashIndexEntry.getType().equals(HashIndexEntry.Type.INPUT)) {
+                inputs++;
+            } else {
+                outputs++;
+                outputValue += hashIndexEntry.getValue();
+                if(hashIndexEntry.getKeyPurpose() == KeyPurpose.RECEIVE) {
+                    receiveValue += hashIndexEntry.getValue();
+                }
+            }
+        }
+
+        //An input or an output that is not the wallet's makes it a payment or a receipt
+        if(inputs != transaction.getInputs().size() || outputs != transaction.getOutputs().size()) {
+            return null;
+        }
+
+        return receiveValue > 0 ? receiveValue : outputValue;
+    }
+
+    /**
+     * What the transactions table shows in place of a label on a transfer within the wallet that has none: what moved, given as the amount with
+     * its unit, or null where amounts are hidden. Never stored as the label.
+     */
+    public static String selfTransferNote(String movedAmount) {
+        return "Transfer to yourself" + (movedAmount == null ? "" : ": " + movedAmount + " moved");
     }
 
     public boolean isMwebPegOut() {
