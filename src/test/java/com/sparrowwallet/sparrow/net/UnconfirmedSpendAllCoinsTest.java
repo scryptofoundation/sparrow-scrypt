@@ -587,7 +587,8 @@ public class UnconfirmedSpendAllCoinsTest {
                     Wallet wallet = configure(new Wallet("throws") {
                         @Override
                         public Set<TransactionInput> getUnsignedInputs(Transaction transaction, java.util.function.Function<Sha256Hash, Transaction> inputTransactions,
-                                                                       Map<Script, WalletNode> walletOutputScripts, Integer blockHeight) {
+                                                                       Map<Script, WalletNode> walletOutputScripts, Integer blockHeight,
+                                                                       java.util.function.Function<Sha256Hash, Integer> spentHeights) {
                             throw walletFault ? new DuplicateKeystoreKeysException("Duplicate keys") : new IllegalStateException("The check failed");
                         }
                     }, Coin.DOGECOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
@@ -663,13 +664,80 @@ public class UnconfirmedSpendAllCoinsTest {
         }
     }
 
-    /** Signed by Luckycoin's old rule, as a wallet on a test chain below the height signs: the keys and scripts are the same on every network */
+    /**
+     * A wallet restored after Luckycoin's chain id began finds its old rule spend and the transaction it spends in the same pass, with neither held
+     * yet: the spend is kept, since the height the funding is reported at this pass is as good as one the wallet held
+     */
+    @Test
+    public void restoredWalletKeepsAnOldRuleSpendFoundWithItsFunding() throws Exception {
+        Coin scope = begin(Coin.LUCKYCOIN);
+        try {
+            ElectrumServer.clearPreviousServerState();
+            Wallet wallet = wallet(Coin.LUCKYCOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
+            Transaction funding = fund(wallet);
+            hold(wallet, funding, 276000);
+            Transaction spend = oldRuleSpend(wallet);
+            Integer tip = wallet.getStoredBlockHeight();
+            wallet.clearHistory();
+            wallet.setStoredBlockHeight(tip);
+            ServingServer server = new ServingServer();
+            server.serve(funding);
+            server.serve(spend);
+            TestConnection.get().electrumServerRpc = server;
+
+            WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+            Map<WalletNode, Set<BlockTransactionHash>> history = new LinkedHashMap<>();
+            history.put(node, new TreeSet<>(List.of(new BlockTransaction(funding.getTxId(), 276000, null, null, null),
+                    new BlockTransaction(spend.getTxId(), 276400, null, null, null))));
+            new ElectrumServer().getReferencedTransactions(wallet, history);
+            Assertions.assertTrue(holds(history, spend), "old rule spend found with its funding");
+            Assertions.assertEquals(276400, wallet.getWalletTransaction(spend.getTxId()).getHeight());
+        } finally {
+            TestConnection.get().electrumServerRpc = new NoServer();
+            Coin.endScope(scope);
+        }
+    }
+
+    /**
+     * A height reported this pass does not lower the one the wallet holds: funding held at 276450, reported again at 276000, does not let an old rule
+     * spend claimed at 276400 pass
+     */
+    @Test
+    public void reportedHeightDoesNotLowerAHeldOne() throws Exception {
+        Coin scope = begin(Coin.LUCKYCOIN);
+        try {
+            ElectrumServer.clearPreviousServerState();
+            Wallet wallet = wallet(Coin.LUCKYCOIN, PolicyType.SINGLE_HD, ScriptType.P2PKH);
+            Transaction funding = fund(wallet);
+            hold(wallet, funding, 276450);
+            Transaction spend = oldRuleSpend(wallet);
+            ServingServer server = new ServingServer();
+            server.serve(funding);
+            server.serve(spend);
+            TestConnection.get().electrumServerRpc = server;
+
+            WalletNode node = wallet.getNode(KeyPurpose.RECEIVE).getChildren().iterator().next();
+            Map<WalletNode, Set<BlockTransactionHash>> history = new LinkedHashMap<>();
+            history.put(node, new TreeSet<>(List.of(new BlockTransaction(funding.getTxId(), 276000, null, null, null),
+                    new BlockTransaction(spend.getTxId(), 276400, null, null, null))));
+            new ElectrumServer().getReferencedTransactions(wallet, history);
+            Assertions.assertFalse(holds(history, spend), "funding re-reported below its held height");
+        } finally {
+            TestConnection.get().electrumServerRpc = new NoServer();
+            Coin.endScope(scope);
+        }
+    }
+
+    /**
+     * Signed by Luckycoin's old rule, as a wallet on a test chain below the height signs: the keys and scripts are the same on every network. Locked
+     * below the height it is said to be mined at, 276400, as consensus requires of it there.
+     */
     private static Transaction oldRuleSpend(Wallet wallet) throws Exception {
         Network previous = wallet.getNetwork();
         Integer stored = wallet.getStoredBlockHeight();
         wallet.setNetwork(Network.TESTNET);
         try {
-            return signedSpend(wallet, 1000);
+            return signedSpend(wallet, 1000, 276300L);
         } finally {
             wallet.setNetwork(previous);
             wallet.setStoredBlockHeight(stored);
@@ -752,11 +820,20 @@ public class UnconfirmedSpendAllCoinsTest {
 
     /** Signed with the wallet knowing the given tip (its stored height), or the one it has where null */
     private static Transaction signedSpend(Wallet wallet, Integer tip) throws Exception {
+        return signedSpend(wallet, tip, null);
+    }
+
+    /** As above, locked to the given height where it is not null */
+    private static Transaction signedSpend(Wallet wallet, Integer tip, Long locktime) throws Exception {
         TransactionParameters params = new TransactionParameters(List.of(new PriorityUtxoSelector(FUNDING_HEIGHT + 6)), Collections.emptyList(),
                 List.of(new Payment(new P2PKHAddress(Utils.hexToBytes("cc00000000000000000000000000000000000033")), "test", 2_000_000_000L, false)),
                 Collections.emptyList(), Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, FUNDING_HEIGHT + 6, false, false, true,
                 (w, utxos, outputs, rate, standardFee) -> standardFee);
         PSBT psbt = wallet.createWalletTransaction(params).createPSBT();
+        if(locktime != null) {
+            psbt.setFallbackLocktime(locktime);
+            Assertions.assertEquals(locktime, psbt.getTransaction().getLocktime());
+        }
         if(tip != null) {
             wallet.setStoredBlockHeight(tip);
         }

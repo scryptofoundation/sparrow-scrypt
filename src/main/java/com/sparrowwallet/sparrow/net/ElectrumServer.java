@@ -1399,7 +1399,7 @@ public class ElectrumServer {
                 }
             }
 
-            Set<Sha256Hash> unsigned = getUnsignedTransactions(wallet, unconfirmed, heights, inputTransactions);
+            Set<Sha256Hash> unsigned = getUnsignedTransactions(wallet, unconfirmed, heights, inputTransactions, reportedHeights(wallet, fetched));
             if(!unsigned.isEmpty()) {
                 transactionMap.keySet().removeAll(unsigned);
                 removeReferences(nodeTransactionMap, unsigned);
@@ -1567,6 +1567,23 @@ public class ElectrumServer {
      * proven has already been demoted to unconfirmed, so a confirmed reference not proven here is one no proof was asked for, which is every one
      * where no header can be verified (as on every chain this app supports today).
      */
+    /**
+     * The height of a transaction in this wallet's history: where the wallet holds it mined, never lowered by a height the server reports this pass, else
+     * where it is reported this pass, as when a restored wallet first finds a spend and what it spends together. The heights of other parties'
+     * transactions the server serves are not known.
+     */
+    private static Function<Sha256Hash, Integer> reportedHeights(Wallet wallet, Map<Sha256Hash, BlockTransaction> fetched) {
+        return txid -> {
+            BlockTransaction held = wallet.getWalletTransaction(txid);
+            BlockTransaction reported = fetched.get(txid);
+            if(held != null && held.getHeight() > 0) {
+                //Reported unconfirmed now, it gives no height at all
+                return reported == null ? held.getHeight() : reported.getHeight() <= 0 ? reported.getHeight() : Math.max(held.getHeight(), reported.getHeight());
+            }
+            return reported == null ? null : reported.getHeight();
+        };
+    }
+
     private static boolean isUnprovenHeight(BlockTransactionHash reference, Map<BlockTransactionHash, BlockHeader> proven) {
         return reference.getHeight() > 0 && !proven.containsKey(reference);
     }
@@ -1599,6 +1616,15 @@ public class ElectrumServer {
      */
     Set<Sha256Hash> getUnsignedTransactions(Wallet wallet, Map<Sha256Hash, Transaction> unconfirmed, Map<Sha256Hash, Integer> heights,
                                             Function<Sha256Hash, Transaction> inputTransactions) throws ServerException {
+        return getUnsignedTransactions(wallet, unconfirmed, heights, inputTransactions, null);
+    }
+
+    /**
+     * As above, with the heights of the transactions the judged ones spend (see Wallet.getSigHashPrefix(Transaction, Integer, Function)), or those the
+     * wallet holds where null
+     */
+    Set<Sha256Hash> getUnsignedTransactions(Wallet wallet, Map<Sha256Hash, Transaction> unconfirmed, Map<Sha256Hash, Integer> heights,
+                                            Function<Sha256Hash, Transaction> inputTransactions, Function<Sha256Hash, Integer> spentHeights) throws ServerException {
         Set<Sha256Hash> unsigned = unsignedThisPass.computeIfAbsent(wallet, w -> new LinkedHashSet<>());
         Set<Sha256Hash> found = new LinkedHashSet<>();
         Set<Sha256Hash> unchecked = new LinkedHashSet<>();
@@ -1618,7 +1644,7 @@ public class ElectrumServer {
             for(Map.Entry<Sha256Hash, Transaction> entry : unjudged.entrySet()) {
                 int height = heights.getOrDefault(entry.getKey(), 0);
                 try {
-                    Set<TransactionInput> unsignedInputs = wallet.getUnsignedInputs(entry.getValue(), lookup, walletOutputScripts, height > 0 ? height : null);
+                    Set<TransactionInput> unsignedInputs = wallet.getUnsignedInputs(entry.getValue(), lookup, walletOutputScripts, height > 0 ? height : null, spentHeights);
                     if(!unsignedInputs.isEmpty()) {
                         if(height > 0 && isUncheckableForAForeignInput(wallet, entry.getValue(), unsignedInputs, lookup, walletOutputScripts)) {
                             log.info("Kept " + entry.getKey() + ", reported at height " + height + ", unchecked: its Taproot signatures commit to the output of "
@@ -3527,7 +3553,7 @@ public class ElectrumServer {
                             .collect(Collectors.toMap(BlockTransaction::getHash, BlockTransaction::getTransaction));
                     Map<Sha256Hash, Integer> heights = fetched.values().stream().filter(blkTx -> unconfirmed.containsKey(blkTx.getHash()))
                             .collect(Collectors.toMap(BlockTransaction::getHash, blkTx -> Math.max(blkTx.getHeight(), 0)));
-                    fetched.keySet().removeAll(getUnsignedTransactions(wallet, unconfirmed, heights, inputTransactions));
+                    fetched.keySet().removeAll(getUnsignedTransactions(wallet, unconfirmed, heights, inputTransactions, reportedHeights(wallet, fetched)));
                 }
                 transactionMap.putAll(fetched);
                 wallet.updateTransactions(fetched);
