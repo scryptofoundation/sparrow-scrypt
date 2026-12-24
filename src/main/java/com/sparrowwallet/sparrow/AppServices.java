@@ -1191,6 +1191,10 @@ public class AppServices {
         return Config.get().getMode() == Mode.ONLINE;
     }
 
+    static final String SERVER_TRUSTED_MESSAGE = "Balances and confirmations are what this server reports. The wallet does not check them itself. " +
+            "Before you hand over something valuable, look up the payment in a second place too, for example a block explorer run by somebody else. " +
+            "A server of your own is the safest choice.";
+
     /** What the connection of the given coin is doing. A coin with no connection of its own is not connected, whatever another coin's is. */
     public static CoinConnectionState getConnectionState(com.sparrowwallet.drongo.Coin coin) {
         return connectionStates.get(coin);
@@ -1222,6 +1226,30 @@ public class AppServices {
     /** The type of server configured for the given coin, or for the focused coin where none is given. */
     public static ServerType getServerType(com.sparrowwallet.drongo.Coin coin) {
         return forCoin(coin, () -> Config.get().getServerType());
+    }
+
+    /**
+     * Whether what the given coin's server reports is taken as it is. The wallet does not check a confirmation against the chain for any coin
+     * (Network.supportsHeaderVerification), whether the server is an Electrum or an Esplora one, and cannot know who runs it. Only a coin node is
+     * known to be one the user set up.
+     */
+    static boolean isServerTrusted(com.sparrowwallet.drongo.Coin coin) {
+        return getServerType(coin) != ServerType.BITCOIN_CORE;
+    }
+
+    /** What the status bar says once the given coin, or the focused one where none is given, is connected. The server and the height come first, as a narrow window cuts the end. */
+    static String connectedStatus(com.sparrowwallet.drongo.Coin coin, Integer blockHeight) {
+        return connectedTo(coin, blockHeight) + (isServerTrusted(coin) ? ". Confirmations are not checked by the wallet." : "");
+    }
+
+    /** The tooltip of the server switch for a coin that is connected. */
+    static String connectedTooltip(com.sparrowwallet.drongo.Coin coin, Integer blockHeight) {
+        return connectedTo(coin, blockHeight) + (isServerTrusted(coin) ? "\n" + SERVER_TRUSTED_MESSAGE : "") +
+                (getServerType(coin) == ServerType.PUBLIC_ELECTRUM_SERVER ? "\nWarning! You are connected to a public server and sharing your transaction data with it.\nFor better privacy, consider using your own Litecoin Core node or private Electrum server." : "");
+    }
+
+    private static String connectedTo(com.sparrowwallet.drongo.Coin coin, Integer blockHeight) {
+        return "Connected to " + getServerDisplayName(coin) + (blockHeight != null ? " at height " + blockHeight : "");
     }
 
     /** The display name of the server configured for the given coin, or for the focused coin where none is given. */

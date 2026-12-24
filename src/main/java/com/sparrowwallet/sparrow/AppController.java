@@ -1237,7 +1237,9 @@ public class AppController implements Initializable {
     private void setServerToggleTooltip(Integer currentBlockHeight) {
         asCoinInFront(currentBlockHeight, height -> {
             Tooltip tooltip = new Tooltip(getServerToggleTooltipText(height));
-            tooltip.setShowDuration(Duration.seconds(15));
+            tooltip.setShowDuration(Duration.seconds(30));
+            tooltip.setWrapText(true);
+            tooltip.setMaxWidth(600);
             serverToggle.setTooltip(tooltip);
             paintConnectionLabel(height);
         });
@@ -1358,8 +1360,7 @@ public class AppController implements Initializable {
 
     private String getServerToggleTooltipText(Integer currentBlockHeight) {
         if(AppServices.isConnected()) {
-            return "Connected to " + Config.get().getServerDisplayName() + (currentBlockHeight != null ? " at height " + currentBlockHeight : "") +
-                    (Config.get().getServerType() == ServerType.PUBLIC_ELECTRUM_SERVER ? "\nWarning! You are connected to a public server and sharing your transaction data with it.\nFor better privacy, consider using your own Litecoin Core node or private Electrum server." : "");
+            return AppServices.connectedTooltip(null, currentBlockHeight);
         } else if(AppServices.isConnecting()) {
             return "Connecting...";
         }
@@ -3960,18 +3961,10 @@ public class AppController implements Initializable {
 
     @Subscribe
     public void connection(ConnectionEvent event) {
-        //An Esplora REST instance serves no merkle proofs, so nothing it reports can be checked against the
-        //chain - balances, history and confirmation depth are that one host's word, and a compromised or
-        //hostile instance can invent a payment or hide one. The Electrum protocol offers
-        //blockchain.transaction.get_merkle and can be verified. Which of the two this is must be visible
-        //rather than implied by the URL, since it is the whole basis for trusting what the wallet shows.
-        //Both are asked of the coin the connection was made for, so that the server named is the one the warning is about
+        //Balances, history and confirmations are the server's word, for Electrum and Esplora alike: the status says so.
+        //Asked of the coin the connection was made for, so that the server named is the one the words are about
         com.sparrowwallet.drongo.Coin connectionCoin = event.getCoin();
-        boolean polling = connectionCoin == null ? com.sparrowwallet.sparrow.net.ElectrumServer.isPollingBackend() : com.sparrowwallet.sparrow.net.ElectrumServer.isPollingBackend(connectionCoin);
-        String status = "Connected to " + AppServices.getServerDisplayName(connectionCoin)
-                + (polling ? " (unverified - no merkle proofs)" : "")
-                + " at height " + event.getBlockHeight();
-        statusUpdated(new StatusEvent(status));
+        statusUpdated(new StatusEvent(AppServices.connectedStatus(connectionCoin, event.getBlockHeight())));
         //The tooltip and the label show the coin in front: the height of another coin's chain is not put beside this one's server
         if(isFocusedCoin(connectionCoin)) {
             setServerToggleTooltip(event.getBlockHeight());
