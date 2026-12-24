@@ -25,21 +25,27 @@ final class PickedCoins {
 
     static Change exclude(PresetUtxoSelector existing, BlockTransactionHashIndex utxo, BlockTransaction replacedTransaction) {
         PresetUtxoSelector utxoSelector = copy(existing);
-        utxoSelector.getPresetUtxos().remove(utxo);
+        //A coin may have confirmed since it was picked, and is then no longer equal to the picked one
+        utxoSelector.getPresetUtxos().removeIf(picked -> isSameCoin(picked, utxo));
         utxoSelector.getExcludedUtxos().add(utxo);
-        return new Change(utxoSelector, replacedTransaction == null);
+        return new Change(utxoSelector, getSendMax(replacedTransaction));
     }
 
     static Change statusChanged(PresetUtxoSelector existing, List<BlockTransactionHashIndex> changedUtxos, BlockTransaction replacedTransaction) {
         PresetUtxoSelector utxoSelector = copy(existing);
         utxoSelector.getPresetUtxos().removeAll(getFrozen(existing, changedUtxos));
-        return new Change(utxoSelector, replacedTransaction == null);
+        return new Change(utxoSelector, getSendMax(replacedTransaction));
     }
 
     /** The picked coins which are frozen after the status of the given coins has changed. */
     static List<BlockTransactionHashIndex> getFrozen(PresetUtxoSelector existing, List<BlockTransactionHashIndex> changedUtxos) {
         return existing.getPresetUtxos().stream()
                 .filter(utxo -> changedUtxos.stream().anyMatch(changed -> changed.getStatus() == Status.FROZEN && isSameCoin(changed, utxo))).toList();
+    }
+
+    //A payment keeps the amount and the Max button as the user has set them, and a replacement the amount of the transaction it replaces
+    private static Boolean getSendMax(BlockTransaction replacedTransaction) {
+        return replacedTransaction == null ? null : Boolean.FALSE;
     }
 
     private static PresetUtxoSelector copy(PresetUtxoSelector existing) {
