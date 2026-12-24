@@ -10,6 +10,7 @@ import com.sparrowwallet.drongo.protocol.Script;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.protocol.Transaction;
+import com.sparrowwallet.drongo.protocol.TransactionInput;
 import com.sparrowwallet.drongo.protocol.TransactionOutput;
 import com.sparrowwallet.drongo.wallet.*;
 import com.sparrowwallet.sparrow.event.WalletUtxoStatusChangedEvent;
@@ -95,12 +96,16 @@ public class PickedCoinsTest {
     }
 
     private WalletTransaction build(PickedCoins.Change change, long typedAmount, boolean userSendMax) throws InsufficientFundsException {
+        return build(change, typedAmount, userSendMax, null);
+    }
+
+    private WalletTransaction build(PickedCoins.Change change, long typedAmount, boolean userSendMax, BlockTransaction replaced) throws InsufficientFundsException {
         boolean sendMax = sendMax(change, userSendMax);
         Payment payment = new Payment(recipient, "test", sendMax ? 1000L : typedAmount, sendMax);
-        TransactionParameters params = new TransactionParameters(List.of(change.utxoSelector()), List.of(new SpentTxoFilter(), new FrozenTxoFilter()),
+        TransactionParameters params = new TransactionParameters(List.of(change.utxoSelector()), List.of(new SpentTxoFilter(replaced == null ? null : replaced.getHash()), new FrozenTxoFilter()),
                 List.of(payment), Collections.emptyList(), Collections.emptySet(), 10.0d, 1.0d, 1.0d, null, TIP, false, true, true,
                 (w, utxos, outputs, rate, standardFee) -> standardFee);
-        return WalletTransactionBuild.build(wallet.getCoin(), wallet, params, null, null, message -> {});
+        return WalletTransactionBuild.build(wallet.getCoin(), wallet, params, replaced, null, message -> {});
     }
 
     private static Set<String> coins(BlockTransactionHashIndex... coins) {
@@ -176,5 +181,83 @@ public class PickedCoinsTest {
         assertEquals(coins(three), coins(transaction.getSelectedUtxos().keySet().toArray(new BlockTransactionHashIndex[0])));
         assertEquals(3 * COIN - transaction.getFee(), transaction.getPayments().getFirst().getAmount());
         assertTrue(transaction.getChangeMap().isEmpty());
+    }
+
+    /** An unconfirmed payment of the typed amount from the coin of 2. */
+    private BlockTransaction firstPayment() {
+        BlockTransaction first = spend(two, TYPED);
+        two.setSpentBy(new BlockTransactionHashIndex(first.getHash(), 0, new Date(), 0L, 0, two.getValue()));
+        return first;
+    }
+
+    private BlockTransaction spend(BlockTransactionHashIndex coin, long amount) {
+        Transaction transaction = new Transaction();
+        transaction.addInput(coin.getHash(), coin.getIndex(), new Script(new byte[0])).setSequenceNumber(TransactionInput.SEQUENCE_RBF_ENABLED);
+        transaction.addOutput(amount, recipient);
+        BlockTransaction blockTransaction = new BlockTransaction(transaction.getTxId(), 0, new Date(), coin.getValue() - amount, transaction);
+        wallet.updateTransactions(Map.of(transaction.getTxId(), blockTransaction));
+        return blockTransaction;
+    }
+
+    /** Either nothing is built, or it spends the coin of 2 again, so that only one of the two payments can go through. */
+    private void assertNoSecondPayment(PickedCoins.Change change, BlockTransaction first) {
+        try {
+            WalletTransaction transaction = build(change, TYPED, false, first);
+            assertTrue(coins(transaction.getSelectedUtxos().keySet().toArray(new BlockTransactionHashIndex[0])).contains(two.toString()),
+                    "a second payment was built, which spends no coin of the first one");
+        } catch(InsufficientFundsException | IllegalStateException e) {
+            //nothing built
+        }
+    }
+
+    @Test
+    public void replacementWithoutTheFirstPaymentsCoinExcluded() {
+        BlockTransaction first = firstPayment();
+        assertNoSecondPayment(PickedCoins.exclude(pick(two, three), two, first), first);
+    }
+
+    @Test
+    public void replacementOfTheOnlyPickedCoinExcluded() {
+        BlockTransaction first = firstPayment();
+        assertNoSecondPayment(PickedCoins.exclude(pick(two), two, first), first);
+    }
+
+    @Test
+    public void replacementWithTheFirstPaymentsCoinFrozen() {
+        BlockTransaction first = firstPayment();
+        two.setStatus(Status.FROZEN);
+        assertNoSecondPayment(PickedCoins.statusChanged(pick(two, three), List.of(two), first), first);
+    }
+
+    @Test
+    public void replacementAfterTheCoinWentToAnotherPayment() {
+        BlockTransaction first = firstPayment();
+        PickedCoins.Change change = PickedCoins.statusChanged(new PresetUtxoSelector(new ArrayList<>(List.of(two, three)), false, true), List.of(one), first);
+
+        BlockTransaction other = spend(two, TYPED - 1000);
+        two.setSpentBy(new BlockTransactionHashIndex(other.getHash(), 0, new Date(), 0L, 0, two.getValue()));
+        assertNoSecondPayment(change, first);
+    }
+
+    @Test
+    public void replacementBuiltFromOtherCoinsOnly() {
+        BlockTransaction first = firstPayment();
+        assertNoSecondPayment(new PickedCoins.Change(pick(three), false), first);
+    }
+
+    @Test
+    public void replacementKeepingTheFirstPaymentsCoinIsBuilt() throws Exception {
+        BlockTransaction first = firstPayment();
+        assertPaysTyped(build(PickedCoins.exclude(pick(two, three), three, first), TYPED, false, first), two);
+        assertPaysTyped(build(PickedCoins.statusChanged(pick(two, three), List.of(one), first), TYPED, false, first), two, three);
+    }
+
+    /** The first payment's coin does not suffice, so another coin is added to it. */
+    @Test
+    public void replacementMayAddCoins() throws Exception {
+        BlockTransaction first = firstPayment();
+        one.setStatus(Status.FROZEN);
+        WalletTransaction transaction = build(new PickedCoins.Change(pick(two), false), 4 * COIN, false, first);
+        assertEquals(coins(two, three), coins(transaction.getSelectedUtxos().keySet().toArray(new BlockTransactionHashIndex[0])));
     }
 }
