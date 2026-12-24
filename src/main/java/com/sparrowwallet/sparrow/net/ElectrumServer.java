@@ -1747,7 +1747,7 @@ public class ElectrumServer {
             for(Map.Entry<String, String> entry : result.entrySet()) {
                 try {
                     Transaction transaction = new Transaction(Utils.hexToBytes(entry.getValue()));
-                    if(transaction.getTxId().toString().equals(entry.getKey())) {
+                    if(hasTxId(transaction, entry.getKey())) {
                         spentTransactionsThisPass.put(transaction.getTxId(), transaction);
                     }
                 } catch(Exception e) {
@@ -1757,6 +1757,13 @@ public class ElectrumServer {
         } catch(ElectrumServerRpcException e) {
             throw new ServerException(e.getMessage(), e.getCause());
         }
+    }
+
+    /**
+     * Whether a transaction read from a server is the one of the given txid by its content. This wallet's own MWEB transactions are not read here.
+     */
+    static boolean hasTxId(Transaction transaction, String txid) {
+        return !transaction.isMweb() && transaction.getTxId().toString().equalsIgnoreCase(txid);
     }
 
     /**
@@ -2614,7 +2621,7 @@ public class ElectrumServer {
                         continue;
                     }
 
-                    if(!transaction.getTxId().equals(hash)) {
+                    if(!hasTxId(transaction, txid)) {
                         log.error("Server returned transaction " + transaction.getTxId() + " for requested txid " + hash);
                         throw new IllegalStateException("Server returned a transaction that does not match the requested txid " + hash);
                     }
@@ -3233,7 +3240,7 @@ public class ElectrumServer {
                 continue;
             }
 
-            if(!transaction.getTxId().toString().equalsIgnoreCase(txid)) {
+            if(!hasTxId(transaction, txid)) {
                 log.error("Server returned transaction " + transaction.getTxId() + " for requested txid " + txid);
                 throw new ServerException("Server returned a transaction that does not match the requested txid " + txid);
             }

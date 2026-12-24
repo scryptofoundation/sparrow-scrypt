@@ -301,6 +301,9 @@ public class SimpleElectrumServerRpc implements ElectrumServerRpc {
                     String rawTxHex = client.createRequest().returnAs(String.class).method("blockchain.transaction.get").id(idCounter.incrementAndGet()).params(txid).execute();
                     Transaction tx = new Transaction(Utils.hexToBytes(rawTxHex));
                     String id = tx.getTxId().toString();
+                    if(!ElectrumServer.hasTxId(tx, id)) {
+                        throw new IllegalStateException("Server returned a transaction that does not match the requested txid " + txid);
+                    }
                     int height = 0;
 
                     if(scriptHash != null) {

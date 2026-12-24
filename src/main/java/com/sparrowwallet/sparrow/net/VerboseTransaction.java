@@ -46,7 +46,7 @@ public class VerboseTransaction {
     public BlockTransaction getBlockTransaction() {
         Sha256Hash declaredTxid = Sha256Hash.wrap(txid);
         Transaction transaction = new Transaction(Utils.hexToBytes(hex));
-        if(!transaction.getTxId().equals(declaredTxid)) {
+        if(!ElectrumServer.hasTxId(transaction, txid)) {
             throw new IllegalStateException("Server returned transaction " + transaction.getTxId() + " for declared txid " + declaredTxid);
         }
 
