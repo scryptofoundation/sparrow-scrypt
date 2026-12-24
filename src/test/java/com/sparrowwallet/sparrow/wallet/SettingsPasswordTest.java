@@ -146,12 +146,17 @@ public class SettingsPasswordTest {
         }
 
         OpenWallet(Keystore keystore, String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
+            this(PolicyType.SINGLE_HD, ScriptType.P2WPKH, List.of(keystore), password, accounts);
+        }
+
+        /** The first of the keystores is the one with the key that is read back. */
+        OpenWallet(PolicyType policyType, ScriptType scriptType, List<Keystore> keystores, String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
             masterWallet.setCoin(Coin.LITECOIN);
-            masterWallet.setPolicyType(PolicyType.SINGLE_HD);
-            masterWallet.setScriptType(ScriptType.P2WPKH);
-            secret = secretOf(keystore);
-            masterWallet.getKeystores().add(keystore);
-            masterWallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, masterWallet.getKeystores(), null));
+            masterWallet.setPolicyType(policyType);
+            masterWallet.setScriptType(scriptType);
+            secret = secretOf(keystores.getFirst());
+            masterWallet.getKeystores().addAll(keystores);
+            masterWallet.setDefaultPolicy(Policy.getPolicy(policyType, scriptType, masterWallet.getKeystores(), 1));
             for(Function<Wallet, Wallet> account : accounts) {
                 account.apply(masterWallet);
             }
@@ -534,6 +539,90 @@ public class SettingsPasswordTest {
         wallet.assertOpensWithPresentPassword(2);
     }
 
+    /** As above, the other way round: the page of an account changes the password, and the seed is one of the master wallet. */
+    @Test
+    public void masterSeedImportedInAnotherPage() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        Keystore watchOnly = wallet.masterWallet.getKeystores().getFirst();
+        watchOnly.setSeed(null);
+        watchOnly.setSource(KeystoreSource.SW_WATCH);
+        SettingsWalletForm form = wallet.settings(1);
+
+        Keystore imported = seedKeystore(4, "");
+        wallet.ownSecrets.put(wallet.storage.getWalletFile().getName().replace(".mv.db", ""), secretOf(imported));
+        imported.encrypt(wallet.key(wallet.storage.getEncryptionKey("one")));
+        wallet.masterWallet.getKeystores().set(0, imported);
+        wallet.storage.saveWallet(wallet.masterWallet);
+        wallet.changePassword(form, "two");
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** A wrong key is not always noticed when a seed is decrypted with it. What comes out is not to be saved in place of the seed. */
+    @Test
+    public void wrongKeyThatSeemsToOpenTheSeed() throws Exception {
+        assertWrongKeyRefused(seedKeystore(""));
+    }
+
+    @Test
+    public void wrongKeyThatSeemsToOpenThePrivateKey() throws Exception {
+        MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
+        assertWrongKeyRefused(Keystore.fromMasterPrivateExtendedKey(masterKey, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()));
+    }
+
+    private void assertWrongKeyRefused(Keystore keystore) throws Exception {
+        OpenWallet wallet = new OpenWallet(keystore, "one", List.of());
+        //The LitVM key would refuse most wrong keys before the one that is tested here
+        wallet.masterWallet.setLitVmLink(null);
+        SettingsWalletForm form = wallet.settings(0);
+        Key wrongKey = wrongKeyThatSeemsToOpen(wallet.masterWallet.getKeystores().getFirst());
+
+        Assertions.assertThrows(KeysLockedException.class, () -> form.unlockCopy(wrongKey));
+        Assertions.assertTrue(form.getWallet().isEncrypted());
+        wallet.assertOpensWithPresentPassword(1);
+    }
+
+    //About one in 256 leaves a valid padding behind
+    private static Key wrongKeyThatSeemsToOpen(Keystore locked) {
+        for(int i = 1; i < 20000; i++) {
+            Key key = new Key(Utils.hexToBytes(String.format("%064x", i)), null, EncryptionType.Deriver.ARGON2);
+            try {
+                locked.copy().decrypt(key);
+                return key;
+            } catch(RuntimeException e) {
+                //Noticed, as most are
+            }
+        }
+
+        throw new IllegalStateException("No such key found");
+    }
+
+    /** The app's own check refuses the seeds of standard Electrum wallets, which are good all the same. */
+    @Test
+    public void electrumSeed() throws Exception {
+        DeterministicSeed seed = new DeterministicSeed("cram swing cover prefer miss modify ritual silly deliver chunk behind inform able", "", 0, DeterministicSeed.Type.ELECTRUM);
+        Assertions.assertThrows(MnemonicException.class, seed::check);
+        OpenWallet wallet = new OpenWallet(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()), "one", List.of(ACCOUNT_1));
+        wallet.changePassword(wallet.settings(0), "two");
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void multisigWithOneSeed() throws Exception {
+        List<Keystore> keystores = new ArrayList<>();
+        for(int entropy : List.of(3, 4)) {
+            DeterministicSeed seed = new DeterministicSeed(Utils.hexToBytes(String.format("%032x", entropy)), "", 0);
+            Keystore keystore = Keystore.fromSeed(seed, PolicyType.MULTI_HD, ScriptType.P2WSH.getDefaultDerivation());
+            keystore.setLabel("Keystore " + entropy);
+            keystores.add(keystore);
+        }
+        keystores.getLast().setSeed(null);
+        keystores.getLast().setSource(KeystoreSource.SW_WATCH);
+
+        OpenWallet wallet = new OpenWallet(PolicyType.MULTI_HD, ScriptType.P2WSH, keystores, "one", List.of());
+        wallet.changePassword(wallet.settings(0), "two");
+        wallet.assertOpensWithPresentPassword(1);
+    }
+
     private void changeWithAddedAccount(String password, String newPassword) throws Exception {
         OpenWallet wallet = new OpenWallet(password, List.of());
         SettingsWalletForm form = wallet.settings(0);
@@ -589,6 +678,22 @@ public class SettingsPasswordTest {
 
         wallet.password = "one";
         wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void failedSaveThenApplyAgain() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        SettingsWalletForm form = failToChangePassword(wallet);
+        wallet.save(form);
+        wallet.assertOpensWithPresentPassword(3);
+    }
+
+    @Test
+    public void failedSaveThenAThirdPassword() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        SettingsWalletForm form = failToChangePassword(wallet);
+        wallet.changePassword(form, "three");
+        wallet.assertOpensWithPresentPassword(3);
     }
 
     /** The wallet's history is written after the failed save. The file and the seeds each still open with one of the two passwords, but not with the same one. */
