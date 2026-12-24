@@ -2,7 +2,6 @@ package com.sparrowwallet.sparrow.wallet;
 
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.Key;
-import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.policy.Policy;
 import com.sparrowwallet.drongo.wallet.DeterministicSeed;
 import com.sparrowwallet.drongo.wallet.Keystore;
@@ -15,6 +14,7 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.*;
+import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
@@ -38,6 +38,7 @@ public class SettingsWalletForm extends WalletForm {
     private final WalletForm appWalletForm;
     private ECKey copyPubKey;       //the key of the wallet file which the keystores in the copy are encrypted with
     private ECKey requestedPubKey;  //the key this form has last set on the storage, until the copy is saved or dropped
+    private boolean saveFailed;     //whether the copy has taken the place of the open wallet without being saved for certain
     private boolean copyUnlocked;   //whether the keystores in the copy were decrypted to be encrypted with another key
 
     public SettingsWalletForm(Storage storage, Wallet currentWallet, WalletForm appWalletForm) {
@@ -131,11 +132,11 @@ public class SettingsWalletForm extends WalletForm {
         checkAllSaved();
         try {
             for(Wallet copy : getCopiesToEncrypt()) {
-                copy.decrypt(key);
+                KeysCheck.decrypt(copy, key);
             }
-        } catch(KeyCrypterException e) {
+        } catch(KeysLockedException e) {
             revert();
-            throw new KeysLockedException(e);
+            throw e;
         }
         copyUnlocked = true;
     }
@@ -287,6 +288,7 @@ public class SettingsWalletForm extends WalletForm {
         } catch(Throwable e) {
             //The key stays as set: the copy is encrypted with it, and may already have taken the place of the open wallet
             getStorage().keepBackups();
+            saveFailed = true;
             throw e;
         }
 
@@ -294,6 +296,7 @@ public class SettingsWalletForm extends WalletForm {
         boolean passwordChanged = !Objects.equals(savedPubKey, copyPubKey);
         copyPubKey = savedPubKey;
         requestedPubKey = null;
+        saveFailed = false;
         if(passwordChanged) {
             EventManager.get().post(new WalletFilePasswordChangedEvent(getStorage(), this));
         }
@@ -302,7 +305,8 @@ public class SettingsWalletForm extends WalletForm {
     private void saveCopy() throws IOException, StorageException {
         Wallet pastWallet = wallet.copy();
 
-        if(isRefreshNecessary(wallet, walletCopy)) {
+        //After a failed save the open wallet may be the same as the copy, and the file not
+        if(saveFailed || isRefreshNecessary(wallet, walletCopy)) {
             boolean addressChange = isAddressChange();
 
             if(wallet.isValid()) {
