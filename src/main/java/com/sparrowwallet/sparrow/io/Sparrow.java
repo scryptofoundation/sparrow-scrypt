@@ -152,7 +152,7 @@ public class Sparrow implements WalletImport, WalletExport {
         try {
             KeysCheck.decrypt(wallet, key);
         } catch(KeysLockedException e) {
-            throw new KeysLockedException(KeysLockedException.getNotImportedMessage(wallet), e.getCause());
+            throw new KeysLockedException(KeysLockedException.getNotImportedMessage(wallet), e);
         }
     }
 

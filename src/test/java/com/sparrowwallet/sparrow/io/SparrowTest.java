@@ -147,7 +147,7 @@ public class SparrowTest {
         }
 
         ImportException exception = Assertions.assertThrows(ImportException.class, () -> importWallet(storage.getWalletFile(), "pass"));
-        Assertions.assertInstanceOf(KeysLockedException.class, exception.getCause());
+        Assertions.assertEquals(seemsToOpen, Assertions.assertInstanceOf(KeysLockedException.class, exception.getCause()).seemsToFit());
         Assertions.assertEquals("The password is right for this file, but not for the keys of Account #1. Some may still be locked with an earlier password. " +
                 "Nothing was imported and the file was not changed. Keep this file and every password you have used for it.", exception.getCause().getMessage());
     }

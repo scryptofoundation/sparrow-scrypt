@@ -2,8 +2,10 @@ package com.sparrowwallet.sparrow.wallet;
 
 import com.google.common.eventbus.Subscribe;
 import com.sparrowwallet.drongo.Coin;
+import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
+import com.sparrowwallet.drongo.crypto.EncryptedData;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.Key;
 import com.sparrowwallet.drongo.crypto.KeyCrypterException;
@@ -22,6 +24,7 @@ import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.SparrowWallet;
 import com.sparrowwallet.sparrow.event.WalletFilePasswordChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletLabelChangedEvent;
+import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.PersistenceType;
 import com.sparrowwallet.sparrow.io.Storage;
@@ -41,9 +44,15 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -214,6 +223,53 @@ public class SettingsPasswordTest {
             childWallet.decrypt(key(storage.getEncryptionKey(password)));
             childWallet.encrypt(key(storage.getEncryptionKey(otherPassword)));
             storage.saveWallet(childWallet);
+        }
+
+        /**
+         * Locks the wallet's seed with another key, so that the one of the file seems to open it, and stores an address made from what comes out then.
+         *
+         * @return what is stored of the address
+         */
+        String lockSoThatPasswordSeemsToFit(Wallet wallet) throws Exception {
+            Key fileKey = key(storage.getEncryptionKey(password));
+            wallet.decrypt(fileKey);
+            Keystore keystore = wallet.getKeystores().getFirst();
+            Keystore locked;
+            int i = 1;
+            do {
+                locked = keystore.copy();
+                locked.encrypt(new Key(Utils.hexToBytes(String.format("%064x", i++)), fileKey.getSalt(), EncryptionType.Deriver.ARGON2));
+            } while(!seemsToOpen(locked, fileKey));
+
+            Keystore rubbish = locked.copy();
+            rubbish.decrypt(fileKey);
+            rubbish.getSeed().setPassphrase("");
+            locked.setExtendedPublicKey(Keystore.fromSeed(rubbish.getSeed(), PolicyType.SINGLE_HD, keystore.getKeyDerivation().getDerivation()).getExtendedPublicKey());
+            Assertions.assertNotEquals(keystore.getExtendedPublicKey(), locked.getExtendedPublicKey());
+            wallet.getKeystores().set(0, locked);
+            String address = Utils.bytesToHex(wallet.getFreshNode(KeyPurpose.RECEIVE).getAddress().getData());
+            storage.saveWallet(wallet);
+            return address;
+        }
+
+        /** Closes the file, and returns everything stored in it for the account, or for all with null. */
+        List<String> rows(String account) throws Exception {
+            storage.closeAndWait();
+            String filePassword = Utils.bytesToHex(ECKey.fromPublicOnly(storage.getEncryptionKey(password)).getPubKey());
+            String database = storage.getWalletFile().getAbsolutePath().replace(".mv.db", "");
+            Class.forName("org.h2.Driver");
+            List<String> rows = new ArrayList<>();
+            try(Connection connection = DriverManager.getConnection("jdbc:h2:" + database + ";DATABASE_TO_UPPER=false;CIPHER=AES", "sa", filePassword + " ");
+                Statement statement = connection.createStatement(); ResultSet resultSet = statement.executeQuery("SCRIPT NOSETTINGS")) {
+                while(resultSet.next()) {
+                    String row = resultSet.getString(1);
+                    if(row.startsWith("INSERT INTO") && (account == null || row.startsWith("INSERT INTO \"wallet_" + account + "\"."))) {
+                        rows.add(row);
+                    }
+                }
+            }
+            Assertions.assertFalse(rows.isEmpty(), "nothing is stored for " + account);
+            return rows;
         }
 
         /** Applies a password change in the form, as the settings page does. */
@@ -638,18 +694,36 @@ public class SettingsPasswordTest {
         OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
         Wallet master = wallet.masterWallet;
         List<Wallet> accounts = master.getChildWallets();
-        String notOpened = KeysLockedException.getNotOpenedMessage("Savings", master);
+        KeysLockedException locked = new KeysLockedException(null);
+        KeysLockedException rubbish = new KeysLockedException(true, null);
+        String notOpened = KeysLockedException.getNotOpenedMessage("Savings", master, locked);
         Assertions.assertTrue(notOpened.startsWith("The password is right for the wallet file Savings, but not for the keys of Deposit. "), notOpened);
 
-        String missing = KeysLockedException.getMissingMessage(master, List.of(accounts.getFirst()));
+        String missing = KeysLockedException.getMissingMessage(master, Map.of(accounts.getFirst(), locked));
         Assertions.assertTrue(missing.startsWith("The account Account #1 could not be opened and is missing from the list. "), missing);
         Assertions.assertTrue(missing.endsWith("Settings of the first account shows them."), missing);
-        Assertions.assertTrue(KeysLockedException.getMissingMessage(master, accounts).startsWith("The accounts Account #1, Account #2 could not be opened and are missing from the list. "));
+        Map<Wallet, KeysLockedException> both = new LinkedHashMap<>();
+        accounts.forEach(account -> both.put(account, locked));
+        Assertions.assertTrue(KeysLockedException.getMissingMessage(master, both).startsWith("The accounts Account #1, Account #2 could not be opened and are missing from the list. "));
+
+        //Its own words where the password seemed to fit
+        String advice = "Do not receive coins there. If you already have, those coins may still be reachable: keep this wallet file, your present password, all earlier ones and " +
+                "the app version you used before. Do not change the password in any version, do not delete anything, and ask us before you do anything else. " +
+                "Never give your passwords or seed words to anyone.";
+        String one = " was not opened. Your password seems to fit, but what comes out are not its real keys. " +
+                "An earlier version may have shown addresses for it that your seed words do not restore. " + advice;
+        Assertions.assertEquals("The wallet Savings" + one, KeysLockedException.getNotOpenedMessage("Savings", master, rubbish));
+        Assertions.assertEquals("The account Account #1" + one, KeysLockedException.getMissingMessage(master, Map.of(accounts.getFirst(), rubbish)));
+        both.put(accounts.getLast(), rubbish);
+        Assertions.assertEquals(missing + "\n\nThe account Account #2" + one, KeysLockedException.getMissingMessage(master, both));
+        both.put(accounts.getFirst(), rubbish);
+        Assertions.assertEquals("The accounts Account #1, Account #2 were not opened. Your password seems to fit, but what comes out are not their real keys. " +
+                "An earlier version may have shown addresses for them that your seed words do not restore. " + advice, KeysLockedException.getMissingMessage(master, both));
 
         master.getKeystores().getFirst().setSeed(null);
-        Assertions.assertFalse(KeysLockedException.getMissingMessage(master, accounts).contains("seed words"));
+        Assertions.assertFalse(KeysLockedException.getMissingMessage(master, Map.of(accounts.getFirst(), locked)).contains("seed words"));
         accounts.clear();
-        Assertions.assertTrue(KeysLockedException.getNotOpenedMessage("Savings", master).contains("not for the keys of Savings. "));
+        Assertions.assertTrue(KeysLockedException.getNotOpenedMessage("Savings", master, locked).contains("not for the keys of Savings. "));
         wallet.storage.closeAndWait();
     }
 
@@ -668,6 +742,130 @@ public class SettingsPasswordTest {
             Assertions.assertThrows(KeysLockedException.class, () -> wallet.storage.restorePublicKeysFromSeed(opened, wrongKey));
             Assertions.assertNull(locked.getExtendedPublicKey());
             wallet.storage.closeAndWait();
+        }
+    }
+
+    /** A seed from an Electrum file was never checked: whatever signs and spaces are in it, the wallet opens. */
+    @Test
+    public void unusualSeedTextOpens() throws Exception {
+        for(String text : List.of("cram swing  cover prefer", "cram-swing cover, prefer", " cram swing", "cram\tswing\r\ncover", "\u3042\u3044 \u00e9t\u00e9")) {
+            DeterministicSeed seed = new DeterministicSeed(text, "", 0, DeterministicSeed.Type.ELECTRUM);
+            OpenWallet wallet = new OpenWallet(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()), "one", List.of());
+            Wallet opened = wallet.masterWallet.copy();
+            Keystore keystore = opened.getKeystores().getFirst();
+            Object publicKey = keystore.getExtendedPublicKey();
+            keystore.setExtendedPublicKey(null);
+            wallet.storage.restorePublicKeysFromSeed(opened, wallet.key(wallet.storage.getEncryptionKey("one")));
+            Assertions.assertEquals(publicKey, keystore.getExtendedPublicKey(), text);
+            wallet.assertOpensWithPresentPassword(1);
+        }
+    }
+
+    /** Every wrong key is refused, and it is told apart whether decrypting failed or something came out. */
+    @Test
+    public void rubbishIsRefusedEachTime() throws Exception {
+        MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
+        for(Keystore keystore : List.of(seedKeystore(""), Keystore.fromMasterPrivateExtendedKey(masterKey, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()))) {
+            OpenWallet wallet = new OpenWallet(keystore, "one", List.of());
+            wallet.masterWallet.setLitVmLink(null);
+            Keystore locked = wallet.masterWallet.getKeystores().getFirst();
+            int seemedToFit = 0;
+            for(int i = 1; i < 20000; i++) {
+                Key wrongKey = new Key(Utils.hexToBytes(String.format("%064x", i)), null, EncryptionType.Deriver.ARGON2);
+                boolean fits = seemsToOpen(locked, wrongKey);
+                KeysLockedException exception = Assertions.assertThrows(KeysLockedException.class, () -> KeysCheck.decrypt(wallet.masterWallet.copy(), wrongKey));
+                Assertions.assertEquals(fits, exception.seemsToFit());
+                seemedToFit += fits ? 1 : 0;
+            }
+            Assertions.assertTrue(seemedToFit > 20, seemedToFit + " keys seemed to fit");
+            wallet.storage.closeAndWait();
+        }
+    }
+
+    /**
+     * The file's password seems to open an account that is locked with another one, and addresses made from what came out are stored for it. The file
+     * is opened and its first wallet saved in full: everything stored for the account stays as it is.
+     */
+    @Test
+    public void accountThatSeemsToOpenStaysAsItIs() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        //The app takes the name from the file at each opening
+        wallet.masterWallet.setName(wallet.storage.getWalletName(null));
+        wallet.storage.saveWallet(wallet.masterWallet);
+        Wallet locked = wallet.masterWallet.getChildWallets().getFirst();
+        String address = wallet.lockSoThatPasswordSeemsToFit(locked);
+        List<String> rows = wallet.rows(StandardAccount.ACCOUNT_1.getName());
+        Function<List<String>, List<String>> walletRows = all -> all.stream().filter(row -> row.startsWith("INSERT INTO \"wallet_master\".\"wallet\"")).toList();
+        List<String> masterRows = walletRows.apply(wallet.rows("master"));
+        assertHasKeyAndAddress(rows, locked, address);
+        byte[] salt = wallet.storage.getKeyDeriver().getSalt();
+
+        Storage reopened = new Storage(PersistenceType.DB, wallet.storage.getWalletFile());
+        try {
+            WalletAndKey walletAndKey = reopened.loadEncryptedWallet("one");
+            Wallet master = walletAndKey.getWallet();
+            reopened.restorePublicKeysFromSeed(master, walletAndKey.getKey());
+            for(WalletAndKey account : walletAndKey.getChildWallets().keySet()) {
+                if(account.getWallet().getName().equals(locked.getName())) {
+                    KeysLockedException exception = Assertions.assertThrows(KeysLockedException.class, () -> reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey()));
+                    Assertions.assertTrue(exception.seemsToFit());
+                } else {
+                    reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey());
+                }
+            }
+
+            master.setGapLimit(master.getGapLimit() + 5);
+            reopened.saveWallet(master);
+            Assertions.assertArrayEquals(salt, reopened.getKeyDeriver().getSalt());
+        } finally {
+            reopened.closeAndWait();
+        }
+
+        Assertions.assertEquals(rows, wallet.rows(StandardAccount.ACCOUNT_1.getName()));
+        Assertions.assertNotEquals(masterRows, walletRows.apply(wallet.rows("master")), "the first wallet was not saved");
+        Assertions.assertEquals(List.of("file: one"), wallet.passwordsThatOpen(List.of("one")).stream().filter(opened -> opened.startsWith("file")).toList());
+    }
+
+    /** The same where it is the first wallet: nothing opens, and the file has the rows it had. */
+    @Test
+    public void firstWalletThatSeemsToOpenStaysAsItIs() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        Wallet locked = wallet.masterWallet;
+        locked.setLitVmLink(null);
+        //The app takes the name from the file at each opening
+        locked.setName(wallet.storage.getWalletName(null));
+        String address = wallet.lockSoThatPasswordSeemsToFit(locked);
+        List<String> rows = wallet.rows(null);
+        assertHasKeyAndAddress(wallet.rows("master"), locked, address);
+
+        Storage reopened = new Storage(PersistenceType.DB, wallet.storage.getWalletFile());
+        try {
+            WalletAndKey walletAndKey = reopened.loadEncryptedWallet("one");
+            Wallet master = walletAndKey.getWallet();
+            KeysLockedException exception = Assertions.assertThrows(KeysLockedException.class, () -> reopened.restorePublicKeysFromSeed(master, walletAndKey.getKey()));
+            Assertions.assertTrue(exception.seemsToFit());
+            Assertions.assertNull(master.getKeystores().getFirst().getExtendedPublicKey());
+        } finally {
+            reopened.closeAndWait();
+        }
+
+        Assertions.assertEquals(rows, wallet.rows(null));
+    }
+
+    private static void assertHasKeyAndAddress(List<String> rows, Wallet locked, String address) {
+        String stored = String.join("\n", rows).toLowerCase(Locale.ROOT);
+        EncryptedData encryptedData = locked.getKeystores().getFirst().getSeed().getEncryptedData();
+        Assertions.assertTrue(stored.contains(Utils.bytesToHex(encryptedData.getEncryptedBytes())), "no key");
+        Assertions.assertTrue(stored.contains(Utils.bytesToHex(encryptedData.getKeySalt())), "no salt");
+        Assertions.assertTrue(stored.contains(address), "no address");
+    }
+
+    private static boolean seemsToOpen(Keystore locked, Key key) {
+        try {
+            locked.copy().decrypt(key);
+            return true;
+        } catch(RuntimeException e) {
+            return false;
         }
     }
 

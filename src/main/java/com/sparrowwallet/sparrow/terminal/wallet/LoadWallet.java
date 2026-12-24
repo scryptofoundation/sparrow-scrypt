@@ -46,7 +46,7 @@ public class LoadWallet implements Runnable {
                     loadWalletService.setExecutor(Storage.LoadWalletService.getSingleThreadedExecutor());
                     loadWalletService.setOnSucceeded(workerStateEvent -> {
                         WalletAndKey walletAndKey = loadWalletService.getValue();
-                        openWallet(storage, walletAndKey, new ArrayList<>());
+                        openWallet(storage, walletAndKey, new LinkedHashMap<>());
                     });
                     loadWalletService.setOnFailed(workerStateEvent -> {
                         SparrowTerminal.get().getGuiThread().invokeLater(() -> SparrowTerminal.get().getGui().removeWindow(loadingDialog));
@@ -74,7 +74,7 @@ public class LoadWallet implements Runnable {
                     loadWalletService.setOnSucceeded(workerStateEvent -> {
                         EventManager.get().post(new StorageEvent(storage.getWalletId(null), TimedEvent.Action.END, "Done"));
                         WalletAndKey walletAndKey = loadWalletService.getValue();
-                        openWallet(storage, walletAndKey, new ArrayList<>());
+                        openWallet(storage, walletAndKey, new LinkedHashMap<>());
                     });
                     loadWalletService.setOnFailed(workerStateEvent -> {
                         securePassword.clear();
@@ -107,7 +107,7 @@ public class LoadWallet implements Runnable {
         }
     }
 
-    private void openWallet(Storage storage, WalletAndKey walletAndKey, List<Wallet> lockedAccounts) {
+    private void openWallet(Storage storage, WalletAndKey walletAndKey, Map<Wallet, KeysLockedException> lockedAccounts) {
         try {
             storage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
             try {
@@ -133,9 +133,9 @@ public class LoadWallet implements Runnable {
             if(walletAndKey.getWallet().isMasterWallet()) {
                 storage.close();
                 SparrowTerminal.get().getGuiThread().invokeLater(() -> SparrowTerminal.get().getGui().removeWindow(loadingDialog));
-                Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getNotOpenedMessage(storage.getWalletName(null), walletAndKey.getWallet())));
+                Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getNotOpenedMessage(storage.getWalletName(null), walletAndKey.getWallet(), e)));
             } else {
-                lockedAccounts.add(walletAndKey.getWallet());
+                lockedAccounts.put(walletAndKey.getWallet(), e);
             }
         } catch(Exception e) {
             log.error("Wallet Error", e);

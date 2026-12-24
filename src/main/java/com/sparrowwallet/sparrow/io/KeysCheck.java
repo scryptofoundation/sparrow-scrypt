@@ -15,6 +15,7 @@ import java.util.List;
  */
 public class KeysCheck {
     private static final int PRIVATE_KEY_LENGTH_BYTES = 64;
+    private static final int REPLACEMENT_CHARACTER = 0xFFFD;     //what is decoded where bytes are not UTF-8
 
     private KeysCheck() {
     }
@@ -28,11 +29,11 @@ public class KeysCheck {
             for(int i = 0; i < lockedKeystores.size(); i++) {
                 DeterministicSeed lockedSeed = lockedKeystores.get(i).getSeed();
                 MasterPrivateExtendedKey lockedPrivateKey = lockedKeystores.get(i).getMasterPrivateExtendedKey();
-                if(lockedSeed != null && lockedSeed.isEncrypted() && !isWords(wallet.getKeystores().get(i).getSeed())) {
-                    throw new IllegalStateException("The decrypted seed is not made of words");
+                if(lockedSeed != null && lockedSeed.isEncrypted() && !isText(wallet.getKeystores().get(i).getSeed())) {
+                    throw new KeysLockedException(true, new IllegalStateException("The decrypted seed is not text"));
                 }
                 if(lockedPrivateKey != null && lockedPrivateKey.isEncrypted() && !isPrivateKey(lockedPrivateKey, key)) {
-                    throw new IllegalStateException("The decrypted private key has another length");
+                    throw new KeysLockedException(true, new IllegalStateException("The decrypted private key has another length"));
                 }
             }
         } catch(RuntimeException e) {
@@ -40,14 +41,15 @@ public class KeysCheck {
         }
     }
 
-    //Rather than DeterministicSeed.check, which refuses the seeds of standard Electrum wallets. Rubbish of a seed's length does not consist of letters only
-    private static boolean isWords(DeterministicSeed seed) {
-        return !seed.getMnemonicCode().isEmpty() && seed.getMnemonicCode().stream().allMatch(word -> !word.isEmpty() && word.codePoints().allMatch(KeysCheck::isWordCharacter));
+    //Rather than DeterministicSeed.check, which refuses the seeds of standard Electrum wallets. A seed from an Electrum file was never checked, so that
+    //signs and empty words are let through. Rubbish of a seed's length has bytes that are not UTF-8, or control characters
+    private static boolean isText(DeterministicSeed seed) {
+        List<String> words = seed.getMnemonicCode();
+        return !words.stream().allMatch(String::isBlank) && words.stream().allMatch(word -> word.codePoints().allMatch(KeysCheck::isTextCharacter));
     }
 
-    private static boolean isWordCharacter(int codePoint) {
-        int type = Character.getType(codePoint);
-        return Character.isLetterOrDigit(codePoint) || type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK;
+    private static boolean isTextCharacter(int codePoint) {
+        return codePoint == '\t' || codePoint == '\n' || codePoint == '\r' || (codePoint != REPLACEMENT_CHARACTER && !Character.isISOControl(codePoint));
     }
 
     //The length is a multiple of the block, so that a whole block of padding has to fit

@@ -1443,7 +1443,7 @@ public class AppController implements Initializable {
                 loadWalletService.setExecutor(Storage.LoadWalletService.getSingleThreadedExecutor());
                 loadWalletService.setOnSucceeded(workerStateEvent -> {
                     WalletAndKey walletAndKey = loadWalletService.getValue();
-                    openWallet(storage, walletAndKey, this, forceSameWindow, new ArrayList<>());
+                    openWallet(storage, walletAndKey, this, forceSameWindow, new LinkedHashMap<>());
                 });
                 loadWalletService.setOnFailed(workerStateEvent -> {
                     Throwable exception = workerStateEvent.getSource().getException();
@@ -1468,7 +1468,7 @@ public class AppController implements Initializable {
                 loadWalletService.setOnSucceeded(workerStateEvent -> {
                     EventManager.get().post(new StorageEvent(storage.getWalletId(null), TimedEvent.Action.END, "Done"));
                     WalletAndKey walletAndKey = loadWalletService.getValue();
-                    openWallet(storage, walletAndKey, this, forceSameWindow, new ArrayList<>());
+                    openWallet(storage, walletAndKey, this, forceSameWindow, new LinkedHashMap<>());
                 });
                 loadWalletService.setOnFailed(workerStateEvent -> {
                     EventManager.get().post(new StorageEvent(storage.getWalletId(null), TimedEvent.Action.END, "Failed"));
@@ -1502,7 +1502,7 @@ public class AppController implements Initializable {
         }
     }
 
-    private void openWallet(Storage storage, WalletAndKey walletAndKey, AppController appController, boolean forceSameWindow, List<Wallet> lockedAccounts) {
+    private void openWallet(Storage storage, WalletAndKey walletAndKey, AppController appController, boolean forceSameWindow, Map<Wallet, KeysLockedException> lockedAccounts) {
         try {
             storage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
             try {
@@ -1524,9 +1524,9 @@ public class AppController implements Initializable {
             log.error("Error opening wallet, keys locked", e);
             if(walletAndKey.getWallet().isMasterWallet()) {
                 storage.close();
-                Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getNotOpenedMessage(storage.getWalletName(null), walletAndKey.getWallet())));
+                Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getNotOpenedMessage(storage.getWalletName(null), walletAndKey.getWallet(), e)));
             } else {
-                lockedAccounts.add(walletAndKey.getWallet());
+                lockedAccounts.put(walletAndKey.getWallet(), e);
             }
         } catch(Exception e) {
             log.error("Error opening wallet", e);
