@@ -1128,9 +1128,9 @@ public class Storage {
         }
     }
 
-    /** Whether the password of the wallet file is needed for the wallet's keys. In a file without one only a LitVM link can still be locked, which it would not open. */
+    /** Whether a password is needed for the wallet's keys. In a file without one a LitVM link alone can still be locked, which no password of the file opens. */
     public boolean needsPassword(Wallet wallet) {
-        return wallet.isEncrypted() && !NO_PASSWORD_KEY.equals(encryptionPubKey);
+        return KeysCheck.isLocked(wallet) || (wallet.isEncrypted() && !NO_PASSWORD_KEY.equals(encryptionPubKey));
     }
 
     /**

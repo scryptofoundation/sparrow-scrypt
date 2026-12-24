@@ -135,6 +135,17 @@ public final class SameSeedChildWallets {
     /** The LitVM account belongs to the master wallet. A new account is made as a copy of that, and would hold the key a second time. */
     public static Wallet addWithoutLink(Wallet masterWallet, Function<Wallet, Wallet> adder) {
         LitVmLink litVmLink = masterWallet.getLitVmLink();
+        if(litVmLink == null || !litVmLink.isEncrypted()) {
+            //The link stays in place: a write still waiting for the wallet file reads it from the open wallet
+            Wallet childWallet = adder.apply(masterWallet);
+            if(childWallet.getLitVmLink() != null) {
+                childWallet.getLitVmLink().clear();
+                childWallet.setLitVmLink(null);
+            }
+            return childWallet;
+        }
+
+        //With a locked link no account can be derived
         masterWallet.setLitVmLink(null);
         try {
             return adder.apply(masterWallet);

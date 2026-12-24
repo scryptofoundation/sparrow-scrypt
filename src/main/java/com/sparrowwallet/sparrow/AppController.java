@@ -1645,7 +1645,7 @@ public class AppController implements Initializable {
             throw new IllegalArgumentException("Imported wallet must be unencrypted");
         }
         if(LitVmLinks.isLocked(wallet, null)) {
-            showErrorDialog(LitVmLinks.LOCKED_TITLE, LitVmLinks.LOCKED);
+            showErrorDialog(LitVmLinks.LOCKED_TITLE, LitVmLinks.LOCKED_AT_IMPORT);
         }
 
         File walletFile = Storage.getExistingWallet(wallet.getName());

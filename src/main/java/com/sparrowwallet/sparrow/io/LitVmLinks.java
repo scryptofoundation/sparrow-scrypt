@@ -18,6 +18,8 @@ import java.util.stream.Stream;
 public class LitVmLinks {
     public static final String LOCKED_TITLE = "LitVM Key Locked";
     public static final String LOCKED = "The LitVM key of this wallet is still locked with an earlier password. Your accounts are not affected.";
+    public static final String LOCKED_AT_IMPORT = "The LitVM key in this file is locked with an earlier password and cannot be opened in the imported wallet. Your accounts are not affected. " +
+            "Keep the file you import from and its passwords. If you are about to replace a wallet of the same name, copy its file to another place first.";
 
     private LitVmLinks() {
     }

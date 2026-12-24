@@ -1273,6 +1273,31 @@ public class SettingsPasswordTest {
         wallet.assertOpensWithPresentPassword(3);
     }
 
+    /** A write that waits for the wallet file reads the link from the open wallet, so it may not be missing there for a moment. */
+    @Test
+    public void linkStaysInPlaceWhileAnAccountIsAdded() throws Exception {
+        OpenWallet wallet = new OpenWallet(null, List.of());
+        LitVmLink link = wallet.masterWallet.getLitVmLink();
+        Wallet added = SameSeedChildWallets.addWithoutLink(wallet.masterWallet, master -> {
+            Assertions.assertSame(link, master.getLitVmLink());
+            return ACCOUNT_1.apply(master);
+        });
+        Assertions.assertNull(added.getLitVmLink());
+        Assertions.assertSame(link, wallet.masterWallet.getLitVmLink());
+        Assertions.assertEquals(LITVM_KEY, Utils.bytesToHex(link.getSecretBytes()));
+        wallet.storage.closeAndWait();
+    }
+
+    /** The storage says so already before the wallet is saved without a password, and also where that fails. */
+    @Test
+    public void lockedKeysNeedAPasswordWhateverTheFileHas() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        Assertions.assertTrue(wallet.storage.needsPassword(wallet.masterWallet));
+        wallet.storage.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
+        Assertions.assertTrue(wallet.storage.needsPassword(wallet.masterWallet));
+        wallet.storage.closeAndWait();
+    }
+
     /** An export is encrypted with what was typed. */
     @Test
     public void wrongPasswordForAWalletWithoutKeysOfItsOwn() throws Exception {

@@ -121,13 +121,13 @@ public class FileWalletExportPane extends TitledDescriptionPane {
     }
 
     private void exportWallet(File file) {
-        if(wallet.isEncrypted() && exporter.walletExportRequiresDecryption()) {
+        final Storage storage = AppServices.get().getOpenWallets().get(wallet);
+        if((storage == null ? wallet.isEncrypted() : storage.needsPassword(wallet)) && exporter.walletExportRequiresDecryption()) {
             Wallet copy = wallet.copy();
             WalletPasswordDialog dlg = new WalletPasswordDialog(wallet.getMasterName(), WalletPasswordDialog.PasswordRequirement.LOAD);
             dlg.initOwner(buttonBox.getScene().getWindow());
             Optional<SecureString> password = dlg.showAndWait();
             if(password.isPresent()) {
-                final Storage storage = AppServices.get().getOpenWallets().get(wallet);
                 final String walletId = storage.getWalletId(wallet);
                 String walletPassword = password.get().asString();
                 Storage.DecryptWalletService decryptWalletService = new Storage.DecryptWalletService(storage, copy, password.get());
