@@ -35,7 +35,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -104,11 +107,24 @@ public class SettingsPasswordTest {
     /** An open wallet file: a master wallet, the accounts added to it, and the password it stands under (null: none). */
     private class OpenWallet {
         private boolean savingFails;
+        private boolean savingFailsHalfway;
+        private boolean deleteBackups;
         private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db")) {
             @Override
             public void saveWallet(Wallet wallet) throws IOException, StorageException {
                 if(savingFails) {
                     throw new IOException("disk full");
+                }
+                if(savingFailsHalfway) {
+                    //The wallet's tables are emptied first, and filling them again fails at the first of them
+                    Policy policy = wallet.getDefaultPolicy();
+                    wallet.setDefaultPolicy(null);
+                    try {
+                        super.saveWallet(wallet);
+                    } finally {
+                        wallet.setDefaultPolicy(policy);
+                    }
+                    return;
                 }
                 super.saveWallet(wallet);
             }
@@ -189,7 +205,7 @@ public class SettingsPasswordTest {
         }
 
         private void save(SettingsWalletForm form) throws Exception {
-            form.setEncryptionPubKey(encrypt(masterCopy(form), password), false);
+            form.setEncryptionPubKey(encrypt(masterCopy(form), password), deleteBackups);
             form.saveAndRefresh();
 
             //The open wallets write what was posted for them
@@ -253,6 +269,19 @@ public class SettingsPasswordTest {
             } finally {
                 reopened.closeAndWait();
             }
+        }
+
+        /** Copies the file as it is into the folder its backups are looked for in. */
+        File backup() throws IOException {
+            File walletFile = storage.getWalletFile();
+            File backupDir = new File(walletFile.getParentFile(), Storage.WALLETS_BACKUP_DIR);
+            Files.createDirectories(backupDir.toPath());
+            File backup = new File(backupDir, walletFile.getName().replace(".mv.db", "-20260101000000.mv.db"));
+            try(OutputStream outputStream = new FileOutputStream(backup)) {
+                storage.copyWallet(outputStream);
+            }
+            Assertions.assertTrue(storage.hasBackups());
+            return backup;
         }
 
         /** Closes the file, and asserts that it and every secret in it open with one of the passwords, which need not be the same one. */
@@ -460,6 +489,57 @@ public class SettingsPasswordTest {
         wallet.storage.updateWallet(wallet.masterWallet);
         wallet.awaitWritten(wallet.masterWallet);
         wallet.assertOpensWithOneOf(List.of("one", "two"));
+    }
+
+    @Test
+    public void backupsStayAfterAFailedSave() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        File backup = wallet.backup();
+        wallet.deleteBackups = true;
+        failToChangePassword(wallet);
+        wallet.storage.updateWallet(wallet.masterWallet);
+        wallet.awaitWritten(wallet.masterWallet);
+        Assertions.assertTrue(backup.exists(), "the backup was deleted");
+        wallet.storage.closeAndWait();
+    }
+
+    /** The file may then hold no seed at all, so that the backup is the only copy of it. */
+    @Test
+    public void backupsStayAfterASaveThatFailedHalfway() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        File backup = wallet.backup();
+        SettingsWalletForm form = wallet.settings(0);
+        GAP_LIMIT.accept(form);
+        wallet.deleteBackups = true;
+        wallet.savingFailsHalfway = true;
+        Exception failure = Assertions.assertThrows(Exception.class, () -> wallet.changePassword(form, "two"));
+        wallet.savingFailsHalfway = false;
+        Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
+
+        wallet.storage.updateWallet(wallet.masterWallet);
+        wallet.awaitWritten(wallet.masterWallet);
+        wallet.storage.closeAndWait();
+        Assertions.assertTrue(backup.exists(), "the backup was deleted");
+
+        Storage backupStorage = new Storage(PersistenceType.DB, backup);
+        try {
+            WalletAndKey walletAndKey = backupStorage.loadEncryptedWallet("one");
+            Keystore keystore = walletAndKey.getWallet().getKeystores().getFirst();
+            keystore.decrypt(walletAndKey.getKey());
+            Assertions.assertEquals(wallet.secret, secretOf(keystore));
+        } finally {
+            backupStorage.closeAndWait();
+        }
+    }
+
+    @Test
+    public void backupsAreDeletedAfterASave() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        File backup = wallet.backup();
+        wallet.deleteBackups = true;
+        wallet.changePassword(wallet.settings(0), "two");
+        Assertions.assertFalse(backup.exists());
+        wallet.assertOpensWithPresentPassword(2);
     }
 
     @Test
