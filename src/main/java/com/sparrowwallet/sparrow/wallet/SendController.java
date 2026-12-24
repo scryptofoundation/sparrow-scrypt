@@ -173,6 +173,8 @@ public class SendController extends WalletFormController implements Initializabl
 
     private final ObjectProperty<BlockTransaction> replacedTransactionProperty = new SimpleObjectProperty<>(null);
 
+    private boolean secondPaymentRefused;
+
     private final ObjectProperty<FeeRatesSelection> feeRatesSelectionProperty = new SimpleObjectProperty<>(null);
 
     private final List<byte[]> opReturnsList = new ArrayList<>();
@@ -661,6 +663,7 @@ public class SendController extends WalletFormController implements Initializabl
                     if(!walletTransactionService.isIgnoreResult()) {
                         walletTransactionProperty.setValue(walletTransactionService.getValue());
                         insufficientInputsProperty.set(false);
+                        secondPaymentRefused = false;
                     }
                 });
                 walletTransactionService.setOnFailed(event -> {
@@ -669,6 +672,13 @@ public class SendController extends WalletFormController implements Initializabl
                         walletTransactionProperty.setValue(null);
                         if(event.getSource().getException() instanceof InsufficientFundsException) {
                             insufficientInputsProperty.set(true);
+                        } else if(event.getSource().getException() instanceof SecondPaymentException secondPaymentException) {
+                            insufficientInputsProperty.set(false);
+                            //Every further update is refused as well, but only the first one is reported
+                            if(!secondPaymentRefused) {
+                                secondPaymentRefused = true;
+                                AppServices.showErrorDialog("Cannot Increase Fee", secondPaymentException.getMessage());
+                            }
                         } else {
                             //A non-insufficient-funds failure would otherwise be swallowed silently, leaving Create
                             //Transaction greyed out with no explanation - log it so the cause is diagnosable.
@@ -1127,6 +1137,7 @@ public class SendController extends WalletFormController implements Initializabl
         utxoSelectorProperty.setValue(null);
         txoFilterProperty.setValue(null);
         replacedTransactionProperty.setValue(null);
+        secondPaymentRefused = false;
         opReturnsList.clear();
         excludedChangeNodes.clear();
         walletTransactionProperty.setValue(null);
@@ -1326,6 +1337,7 @@ public class SendController extends WalletFormController implements Initializabl
             TransactionParameters params = new TransactionParameters(utxoSelectors, getTxoFilters(), walletTransaction.getPayments(), List.of(blindedPaymentCode),
                     excludedChangeNodes, feeRate, getMinimumFeeRate(), minRelayFeeRate, userFee, currentBlockHeight, groupByAddress, includeMempoolOutputs, true, new MwebFeeEstimator());
             WalletTransaction finalWalletTx = decryptedWallet.createWalletTransaction(params);
+            WalletTransactionBuild.checkReplaces(replacedTransactionProperty.get(), finalWalletTx.getTransaction());
             PSBT psbt = finalWalletTx.createPSBT();
             decryptedWallet.sign(psbt);
             decryptedWallet.finalise(psbt);
@@ -1587,7 +1599,7 @@ public class SendController extends WalletFormController implements Initializabl
 
             if(event.getUtxos() != null) {
                 List<BlockTransactionHashIndex> utxos = event.getUtxos();
-                utxoSelectorProperty.set(new PresetUtxoSelector(utxos, false, event.isRequireAllUtxos()));
+                utxoSelectorProperty.set(PickedCoins.select(utxos, event.isRequireAllUtxos()));
             }
 
             txoFilterProperty.set(null);
@@ -1684,11 +1696,12 @@ public class SendController extends WalletFormController implements Initializabl
                 utxoSelectorProperty.set(presetUtxoSelector);
                 updateTransaction(true);
             } else if(utxoSelector instanceof PresetUtxoSelector existingUtxoSelector) {
-                PresetUtxoSelector presetUtxoSelector = new PresetUtxoSelector(new ArrayList<>(existingUtxoSelector.getPresetUtxos()), new ArrayList<>(existingUtxoSelector.getExcludedUtxos()));
-                presetUtxoSelector.getPresetUtxos().remove(event.getUtxo());
-                presetUtxoSelector.getExcludedUtxos().add(event.getUtxo());
-                utxoSelectorProperty.set(presetUtxoSelector);
-                updateTransaction(replacedTransactionProperty.get() == null);
+                PickedCoins.Change change = PickedCoins.exclude(existingUtxoSelector, event.getUtxo(), replacedTransaction);
+                if(replacedTransaction != null && !PickedCoins.containsCoinOf(replacedTransaction, change.utxoSelector().getPresetUtxos())) {
+                    AppServices.showErrorDialog("Cannot Exclude Input", SecondPaymentException.MESSAGE);
+                    return;
+                }
+                changePickedCoins(change);
             } else {
                 ExcludeTxoFilter excludeTxoFilter = new ExcludeTxoFilter();
                 if(txoFilterProperty.get() instanceof ExcludeTxoFilter existingTxoFilter) {
@@ -1699,6 +1712,15 @@ public class SendController extends WalletFormController implements Initializabl
                 txoFilterProperty.set(excludeTxoFilter);
                 updateTransaction();
             }
+        }
+    }
+
+    private void changePickedCoins(PickedCoins.Change change) {
+        utxoSelectorProperty.set(change.utxoSelector());
+        if(change.sendMax() == null) {
+            updateTransaction();
+        } else {
+            updateTransaction(change.sendMax().booleanValue());
         }
     }
 
@@ -1717,21 +1739,24 @@ public class SendController extends WalletFormController implements Initializabl
             if(utxoSelector instanceof MaxUtxoSelector) {
                 updateTransaction(true);
             } else if(utxoSelector instanceof PresetUtxoSelector existingUtxoSelector) {
-                List<BlockTransactionHashIndex> frozenUtxos = event.getUtxos().stream().filter(utxo -> utxo.getStatus() == Status.FROZEN).collect(Collectors.toList());
-                List<BlockTransactionHashIndex> frozenPresetUtxos = existingUtxoSelector.getPresetUtxos().stream()
-                        .filter(utxo -> frozenUtxos.stream().anyMatch(frozen -> frozen.getHash().equals(utxo.getHash()) && frozen.getIndex() == utxo.getIndex()))
-                        .collect(Collectors.toList());
+                List<BlockTransactionHashIndex> frozenPresetUtxos = PickedCoins.getFrozen(existingUtxoSelector, event.getUtxos());
                 BlockTransaction replacedTransaction = replacedTransactionProperty.get();
+                PickedCoins.Change change = PickedCoins.statusChanged(existingUtxoSelector, event.getUtxos(), replacedTransaction);
+                if(!frozenPresetUtxos.isEmpty() && replacedTransaction != null
+                        && !PickedCoins.containsCoinOf(replacedTransaction, change.utxoSelector().getPresetUtxos())) {
+                    clear(null);
+                    Platform.runLater(() -> AppServices.showErrorDialog("Cannot Increase Fee", "The coins of the first payment were frozen, so its fee cannot be increased here. " +
+                            "The first payment may still go through. Do not send it again before you have checked."));
+                    return;
+                }
+
                 if(!frozenPresetUtxos.isEmpty() && replacedTransaction != null && !getWalletForm().getWallet().isSafeToAddInputsOrOutputs(replacedTransaction)) {
                     //Removing an input could break the silent payment outputs of the replaced transaction, so clear the replacement rather than rebuild it
                     clear(null);
                     return;
                 }
 
-                PresetUtxoSelector presetUtxoSelector = new PresetUtxoSelector(new ArrayList<>(existingUtxoSelector.getPresetUtxos()), new ArrayList<>(existingUtxoSelector.getExcludedUtxos()));
-                presetUtxoSelector.getPresetUtxos().removeAll(frozenPresetUtxos);
-                utxoSelectorProperty.set(presetUtxoSelector);
-                updateTransaction(replacedTransaction == null);
+                changePickedCoins(change);
             } else {
                 updateTransaction();
             }
