@@ -260,4 +260,28 @@ public class PickedCoinsTest {
         WalletTransaction transaction = build(new PickedCoins.Change(pick(two), false), 4 * COIN, false, first);
         assertEquals(coins(two, three), coins(transaction.getSelectedUtxos().keySet().toArray(new BlockTransactionHashIndex[0])));
     }
+
+    @Test
+    public void secondPaymentIsRefusedWithItsReason() {
+        BlockTransaction first = firstPayment();
+        PresetUtxoSelector picked = pick(two, three);
+        assertTrue(PickedCoins.containsCoinOf(first, picked.getPresetUtxos()));
+
+        PickedCoins.Change change = PickedCoins.exclude(picked, two, first);
+        assertFalse(PickedCoins.containsCoinOf(first, change.utxoSelector().getPresetUtxos()));
+        assertEquals("This would be a second payment, not a higher fee for the first one. Keep at least one coin of the first payment.",
+                assertThrows(SecondPaymentException.class, () -> build(change, TYPED, false, first)).getMessage());
+    }
+
+    /** Coins that are all demanded stay so when another coin changes, and an excluded coin is no longer demanded. */
+    @Test
+    public void demandForAllCoinsIsKept() throws Exception {
+        BlockTransaction first = firstPayment();
+        PickedCoins.Change change = PickedCoins.statusChanged(PickedCoins.select(new ArrayList<>(List.of(two, three)), true), List.of(one), first);
+        assertPaysTyped(build(change, TYPED, false, first), two, three);
+
+        three.setStatus(Status.FROZEN);
+        assertThrows(InsufficientFundsException.class, () -> build(change, TYPED, false, first));
+        assertPaysTyped(build(PickedCoins.exclude(change.utxoSelector(), three, first), TYPED, false, first), two);
+    }
 }

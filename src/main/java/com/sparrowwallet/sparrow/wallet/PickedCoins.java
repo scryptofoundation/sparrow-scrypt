@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.wallet.PresetUtxoSelector;
 import com.sparrowwallet.drongo.wallet.Status;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -21,6 +22,21 @@ final class PickedCoins {
      * @param sendMax whether to send all of them, or null to leave that as the user has set it
      */
     record Change(PresetUtxoSelector utxoSelector, Boolean sendMax) {
+    }
+
+    /** Remembers whether all of the coins are demanded, which a selector made from it after a change of the coins has to keep. */
+    private static final class Selector extends PresetUtxoSelector {
+        private final boolean requireAll;
+
+        private Selector(Collection<BlockTransactionHashIndex> utxos, boolean requireAll) {
+            super(utxos, false, requireAll);
+            this.requireAll = requireAll;
+        }
+    }
+
+    /** @param requireAll whether to pay only while all of the coins are available, rather than with those that are */
+    static PresetUtxoSelector select(Collection<BlockTransactionHashIndex> utxos, boolean requireAll) {
+        return new Selector(utxos, requireAll);
     }
 
     static Change exclude(PresetUtxoSelector existing, BlockTransactionHashIndex utxo, BlockTransaction replacedTransaction) {
@@ -48,8 +64,16 @@ final class PickedCoins {
         return replacedTransaction == null ? null : Boolean.FALSE;
     }
 
+    /** Whether one of the coins is spent by the replaced transaction, so that a transaction spending them all replaces it. */
+    static boolean containsCoinOf(BlockTransaction replacedTransaction, Collection<BlockTransactionHashIndex> utxos) {
+        return replacedTransaction.getTransaction().getInputs().stream().anyMatch(input -> utxos.stream()
+                .anyMatch(utxo -> utxo.getHash().equals(input.getOutpoint().getHash()) && utxo.getIndex() == input.getOutpoint().getIndex()));
+    }
+
     private static PresetUtxoSelector copy(PresetUtxoSelector existing) {
-        return new PresetUtxoSelector(new ArrayList<>(existing.getPresetUtxos()), new ArrayList<>(existing.getExcludedUtxos()));
+        PresetUtxoSelector utxoSelector = select(new ArrayList<>(existing.getPresetUtxos()), existing instanceof Selector selector && selector.requireAll);
+        utxoSelector.getExcludedUtxos().addAll(existing.getExcludedUtxos());
+        return utxoSelector;
     }
 
     private static boolean isSameCoin(BlockTransactionHashIndex first, BlockTransactionHashIndex second) {
