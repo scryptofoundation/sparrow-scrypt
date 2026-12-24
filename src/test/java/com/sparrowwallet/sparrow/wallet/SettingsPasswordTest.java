@@ -12,6 +12,7 @@ import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.wallet.DeterministicSeed;
 import com.sparrowwallet.drongo.wallet.Keystore;
+import com.sparrowwallet.drongo.wallet.KeystoreSource;
 import com.sparrowwallet.drongo.wallet.LitVmLink;
 import com.sparrowwallet.drongo.wallet.MasterPrivateExtendedKey;
 import com.sparrowwallet.drongo.wallet.MnemonicException;
@@ -41,7 +42,9 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -92,8 +95,12 @@ public class SettingsPasswordTest {
     }
 
     private static Keystore seedKeystore(String passphrase) {
+        return seedKeystore(3, passphrase);
+    }
+
+    private static Keystore seedKeystore(int entropy, String passphrase) {
         try {
-            DeterministicSeed seed = new DeterministicSeed(Utils.hexToBytes(String.format("%032x", 3)), passphrase, 0);
+            DeterministicSeed seed = new DeterministicSeed(Utils.hexToBytes(String.format("%032x", entropy)), passphrase, 0);
             return Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation());
         } catch(MnemonicException e) {
             throw new IllegalStateException(e);
@@ -131,6 +138,7 @@ public class SettingsPasswordTest {
         };
         private final Wallet masterWallet = new Wallet("password");
         private final String secret;
+        private final Map<String, String> ownSecrets = new HashMap<>();     //of the accounts whose seed is not the one of the master wallet, by name
         private String password;
 
         OpenWallet(String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
@@ -180,6 +188,19 @@ public class SettingsPasswordTest {
             master.encrypt(key);
             master.getChildWallets().forEach(childWallet -> childWallet.encrypt(key));
             return ECKey.fromPublicOnly(fullKey);
+        }
+
+        /** Adds an account to the open wallet, with its keys encrypted as the others, without telling the open pages. It may be left unsaved, as one still to be completed is. */
+        Wallet addAccount(Function<Wallet, Wallet> account, boolean save) throws Exception {
+            if(password != null) {
+                masterWallet.decrypt(key(storage.getEncryptionKey(password)));
+            }
+            Wallet childWallet = account.apply(masterWallet);
+            encrypt(masterWallet, password);
+            if(save) {
+                storage.saveWallet(childWallet);
+            }
+            return childWallet;
         }
 
         /** Applies a password change in the form, as the settings page does. */
@@ -256,7 +277,7 @@ public class SettingsPasswordTest {
                         if(keystore.isEncrypted()) {
                             keystore.decrypt(walletAndKey.getKey());
                         }
-                        return secret.equals(secretOf(keystore));
+                        return ownSecrets.getOrDefault(wallet.getName(), secret).equals(secretOf(keystore));
                     })) {
                         wrong.add(wallet.getName());
                     }
@@ -427,6 +448,61 @@ public class SettingsPasswordTest {
         wallet.changePassword(firstForm, "two");
         Assertions.assertEquals(gapLimit, secondForm.getWallet().getGapLimit());
         Assertions.assertTrue(secondForm.isCopyCurrent());
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void accountAddedAfterThePageWasOpened() throws Exception {
+        changeWithAddedAccount("one", "two");
+    }
+
+    @Test
+    public void accountAddedAndPasswordTakenAway() throws Exception {
+        changeWithAddedAccount("one", null);
+    }
+
+    @Test
+    public void accountAddedAndPasswordSetForTheFirstTime() throws Exception {
+        changeWithAddedAccount(null, "two");
+    }
+
+    /** The account cannot be written with the others yet, so its keys would stay under the old password. */
+    @Test
+    public void unsavedAccountStopsThePasswordChange() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        SettingsWalletForm form = wallet.settings(0);
+        Wallet added = wallet.addAccount(ACCOUNT_1, false);
+        Assertions.assertThrows(StorageException.class, () -> wallet.changePassword(form, "two"));
+
+        wallet.password = "one";
+        wallet.storage.saveWallet(added);
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** One page replaces a watch only key of its account with a seed, which the page that then changes the password has not seen. */
+    @Test
+    public void seedImportedInAnotherPage() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        Wallet account = wallet.masterWallet.getChildWallets().getFirst();
+        Keystore watchOnly = account.getKeystores().getFirst();
+        watchOnly.setSeed(null);
+        watchOnly.setSource(KeystoreSource.SW_WATCH);
+        SettingsWalletForm form = wallet.settings(0);
+
+        Keystore imported = seedKeystore(4, "");
+        wallet.ownSecrets.put(account.getName(), secretOf(imported));
+        imported.encrypt(wallet.key(wallet.storage.getEncryptionKey("one")));
+        account.getKeystores().set(0, imported);
+        wallet.storage.saveWallet(account);
+        wallet.changePassword(form, "two");
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    private void changeWithAddedAccount(String password, String newPassword) throws Exception {
+        OpenWallet wallet = new OpenWallet(password, List.of());
+        SettingsWalletForm form = wallet.settings(0);
+        wallet.addAccount(ACCOUNT_1, true);
+        wallet.changePassword(form, newPassword);
         wallet.assertOpensWithPresentPassword(2);
     }
 
