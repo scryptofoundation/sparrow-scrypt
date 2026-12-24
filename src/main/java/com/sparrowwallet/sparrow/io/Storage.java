@@ -43,6 +43,7 @@ public class Storage {
 
     public static final String SWAP_RECORDS_PASSWORD_REFUSAL = "This wallet file holds swap records written by a Sparrow-Scrypt build with the swap tab. " +
             "They are sealed to the wallet password, and only that build can seal them again, so the password cannot be changed or removed here.";
+    public static final String INCORRECT_PASSWORD = "The password was incorrect.";
 
     private static final DateTimeFormatter BACKUP_DATE_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
     private static final Set<String> warnedDirectories = ConcurrentHashMap.newKeySet();
@@ -309,9 +310,11 @@ public class Storage {
         if(wallet.containsMasterPrivateKeys()) {
             //Derive xpub and master fingerprint from seed, potentially with passphrase
             Wallet copy = wallet.copy(false);
-            if(wallet.isEncrypted()) {
+            //Nothing is read of a LitVM link here
+            copy.setLitVmLink(null);
+            if(KeysCheck.isLocked(wallet)) {
                 if(key == null) {
-                    throw new IllegalStateException("Wallet was not encrypted, but seed is");
+                    throw new KeysLockedException(new IllegalStateException("Wallet was not encrypted, but seed is"));
                 }
 
                 KeysCheck.decrypt(copy, key);
@@ -1126,23 +1129,36 @@ public class Storage {
     }
 
     /**
-     * Decrypts the wallet's keys with the password.
+     * Decrypts the keys of a copy of an open wallet with the password. A wrong password does not always fail to decrypt, so it is compared with the
+     * one of the wallet file first. After a password change that was not completed the keys may still be locked with the earlier one: that is taken
+     * only where the wallet's own public keys come out.
      *
      * @throws KeysLockedException where the password is the one of the wallet file, but does not open the keys
+     * @throws KeyCrypterException where the password is wrong. The copy is then not to be used any more
      */
     public void decryptWallet(Wallet wallet, CharSequence password) throws IOException, StorageException {
-        try {
-            wallet.decrypt(password);
-        } catch(KeyCrypterException e) {
-            checkKeysLocked(e, password);
-            throw e;
+        if(!KeysCheck.isLocked(wallet)) {
+            return;
         }
-    }
 
-    /** Called where the password did not open a wallet's keys, and throws an exception that says so if it is nevertheless the one of the wallet file. */
-    public void checkKeysLocked(KeyCrypterException exception, CharSequence password) throws IOException, StorageException {
-        if(encryptionPubKey != null && !NO_PASSWORD_KEY.equals(encryptionPubKey) && encryptionPubKey.equals(ECKey.fromPublicOnly(getEncryptionKey(password)))) {
-            throw new KeysLockedException(exception);
+        ECKey encryptionFullKey = getEncryptionKey(password);
+        if(encryptionPubKey != null && !NO_PASSWORD_KEY.equals(encryptionPubKey) && encryptionPubKey.equals(ECKey.fromPublicOnly(encryptionFullKey))) {
+            Key key = new Key(encryptionFullKey.getPrivKeyBytes(), getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
+            try {
+                KeysCheck.decrypt(wallet, key);
+            } finally {
+                key.clear();
+            }
+            return;
+        }
+
+        try {
+            wallet.getKeystores().forEach(keystore -> keystore.decrypt(password));
+        } catch(RuntimeException e) {
+            throw new KeyCrypterException(INCORRECT_PASSWORD, e);
+        }
+        if(!KeysCheck.matchPublicKeys(wallet)) {
+            throw new KeyCrypterException(INCORRECT_PASSWORD);
         }
     }
 
@@ -1151,11 +1167,10 @@ public class Storage {
         private final Wallet wallet;
         private final SecureString password;
 
-        public DecryptWalletService(Wallet wallet, SecureString password) {
-            this(null, wallet, password);
-        }
-
-        /** @param storage the wallet's file, to tell a wrong password from one that opens the file but not the keys, or null */
+        /**
+         * @param storage the wallet's file, to tell a wrong password
+         * @param wallet a copy of the open wallet
+         */
         public DecryptWalletService(Storage storage, Wallet wallet, SecureString password) {
             this.storage = storage;
             this.wallet = wallet;
@@ -1167,11 +1182,7 @@ public class Storage {
             return new Task<>() {
                 protected Wallet call() throws IOException, StorageException {
                     try {
-                        if(storage == null) {
-                            wallet.decrypt(password);
-                        } else {
-                            storage.decryptWallet(wallet, password);
-                        }
+                        storage.decryptWallet(wallet, password);
                         return wallet;
                     } finally {
                         password.clear();

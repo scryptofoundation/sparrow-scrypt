@@ -1505,6 +1505,7 @@ public class AppController implements Initializable {
     private void openWallet(Storage storage, WalletAndKey walletAndKey, AppController appController, boolean forceSameWindow, Map<Wallet, KeysLockedException> lockedAccounts) {
         try {
             storage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
+            boolean litVmLocked = walletAndKey.getWallet().isMasterWallet() && LitVmLinks.isLocked(walletAndKey.getWallet(), walletAndKey.getKey());
             try {
                 walletAndKey.getWallet().checkWallet();
             } catch(InvalidWalletException e) {
@@ -1518,6 +1519,9 @@ public class AppController implements Initializable {
                 Platform.runLater(() -> selectTab(walletAndKey.getWallet()));
                 if(!lockedAccounts.isEmpty()) {
                     Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getMissingMessage(walletAndKey.getWallet(), lockedAccounts)));
+                }
+                if(litVmLocked) {
+                    Platform.runLater(() -> showErrorDialog(LitVmLinks.LOCKED_TITLE, LitVmLinks.LOCKED));
                 }
             }
         } catch(KeysLockedException e) {
@@ -1810,7 +1814,7 @@ public class AppController implements Initializable {
         }
 
         Wallet copy = masterWallet.copy();
-        if(!copy.isEncrypted()) {
+        if(!KeysCheck.isLocked(copy)) {
             //No password on the source: the copy shares its words, so it is only read and not cleared
             Wallet coinWallet = deriveCoinWallet(copy, coin, name, birthDate);
             if(coinWallet != null) {
@@ -1829,7 +1833,7 @@ public class AppController implements Initializable {
         //The decrypt service clears the password it is given
         SecureString newWalletPassword = new SecureString(password.get());
         String walletId = selectedWalletForm.getWalletId();
-        coinWalletDecryptService = new Storage.DecryptWalletService(copy, password.get());
+        coinWalletDecryptService = new Storage.DecryptWalletService(selectedWalletForm.getStorage(), copy, password.get());
         coinWalletDecryptService.setOnSucceeded(workerStateEvent -> {
             EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Done"));
             Wallet decryptedWallet = coinWalletDecryptService.getValue();
@@ -1853,7 +1857,7 @@ public class AppController implements Initializable {
             coinWalletDecryptService = null;
             newWalletPassword.clear();
             log.warn("Could not unlock the wallet to add a wallet for " + coin, exception);
-            showErrorDialog("Incorrect Password", "That is not the password of " + masterWallet.getName() + ". No wallet was made.");
+            showErrorDialog(KeysLockedException.getTitle(exception), exception instanceof KeyCrypterException ? "Incorrect password. Nothing was created." : exception.getMessage());
         });
         EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.START, "Decrypting wallet..."));
         coinWalletDecryptService.start();

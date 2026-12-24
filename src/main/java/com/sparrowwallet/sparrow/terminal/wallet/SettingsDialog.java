@@ -237,6 +237,7 @@ public class SettingsDialog extends WalletDialog {
 
                         walletForm.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, changePassword);
                         walletForm.saveAndRefresh();
+                        walletForm.showBackupsKept();
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
                         log.error("Error saving wallet", e);
@@ -294,6 +295,7 @@ public class SettingsDialog extends WalletDialog {
                             //Backups made without this password are deleted once the wallet is saved with it, as on the desktop by default
                             walletForm.setEncryptionPubKey(encryptionPubKey, changePassword || requirement == PasswordRequirement.UPDATE_EMPTY);
                             walletForm.saveAndRefresh();
+                            walletForm.showBackupsKept();
                             EventManager.get().post(new RequestOpenWalletsEvent());
                         } catch (Exception e) {
                             log.error("Error saving wallet", e);

@@ -17,6 +17,7 @@ import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.control.*;
 import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.Config;
+import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
@@ -874,10 +875,12 @@ public class SettingsController extends WalletFormController implements Initiali
                         ECKey encryptionFullKey = keyDerivationService.getValue();
                         Key key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
                         if(masterWallet.getKeystores().stream().anyMatch(ks -> ks.getSource() != KeystoreSource.SW_SEED)) {
-                            masterWallet.decrypt(key);
+                            if(!SameSeedChildWallets.unlock(masterWallet, key)) {
+                                return;
+                            }
                             try {
                                 for(StandardAccount standardAccount : standardAccounts) {
-                                    Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+                                    Wallet childWallet = addChildWallet(masterWallet, standardAccount);
                                     childWallet.encrypt(key);
                                     EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
                                 }
@@ -889,11 +892,14 @@ public class SettingsController extends WalletFormController implements Initiali
                             //Discovery can take a while, during which the open wallet stays encrypted
                             ECKey discoveryPubKey = ECKey.fromPublicOnly(encryptionFullKey);
                             Wallet discoveryWallet = masterWallet.copy();
+                            discoveryWallet.setLitVmLink(null);
                             try {
-                                discoveryWallet.decrypt(key);
-                            } catch(RuntimeException e) {
+                                KeysCheck.decrypt(discoveryWallet, key);
+                            } catch(KeysLockedException e) {
                                 key.clear();
-                                throw e;
+                                log.error("Error decrypting the wallet to discover accounts", e);
+                                AppServices.showErrorDialog(KeysLockedException.TITLE, e.getMessage());
+                                return;
                             }
                             ElectrumServer.AccountDiscoveryService accountDiscoveryService = new ElectrumServer.AccountDiscoveryService(discoveryWallet, standardAccounts);
                             accountDiscoveryService.setOnSucceeded(event -> {
@@ -901,7 +907,9 @@ public class SettingsController extends WalletFormController implements Initiali
                                     if(isPasswordChangedSince(discoveryPubKey)) {
                                         return;
                                     }
-                                    masterWallet.decrypt(key);
+                                    if(!SameSeedChildWallets.unlock(masterWallet, key)) {
+                                        return;
+                                    }
                                     addAndEncryptAccounts(masterWallet, accountDiscoveryService.getValue(), key);
                                 } finally {
                                     key.clear();
@@ -919,8 +927,9 @@ public class SettingsController extends WalletFormController implements Initiali
                             });
                             accountDiscoveryService.start();
                         } else {
-                            masterWallet.decrypt(key);
-                            addAndEncryptAccounts(masterWallet, standardAccounts, key);
+                            if(SameSeedChildWallets.unlock(masterWallet, key)) {
+                                addAndEncryptAccounts(masterWallet, standardAccounts, key);
+                            }
                         }
                     });
                     keyDerivationService.setOnFailed(workerStateEvent -> {
@@ -940,7 +949,7 @@ public class SettingsController extends WalletFormController implements Initiali
             } else {
                 if(masterWallet.getKeystores().stream().anyMatch(ks -> ks.getSource() != KeystoreSource.SW_SEED)) {
                     for(StandardAccount standardAccount : standardAccounts) {
-                        Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+                        Wallet childWallet = addChildWallet(masterWallet, standardAccount);
                         EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
                     }
                 } else if(discoverAccounts) {
@@ -978,7 +987,7 @@ public class SettingsController extends WalletFormController implements Initiali
                         AppServices.showAlertDialog("No Accounts Found", "No new accounts with existing transactions were found. Note only the first 10 accounts are scanned.", Alert.AlertType.INFORMATION, ButtonType.OK);
                     } else {
                         for(Map.Entry<StandardAccount, Keystore> entry : discoveredKeystores.entrySet()) {
-                            Wallet childWallet = masterWallet.addChildWallet(entry.getKey());
+                            Wallet childWallet = addChildWallet(masterWallet, entry.getKey());
                             childWallet.getKeystores().clear();
                             childWallet.getKeystores().add(entry.getValue());
                             EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
@@ -988,7 +997,7 @@ public class SettingsController extends WalletFormController implements Initiali
                 }
             } else {
                 for(StandardAccount standardAccount : standardAccounts) {
-                    Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+                    Wallet childWallet = addChildWallet(masterWallet, standardAccount);
                     EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
                 }
             }
@@ -1020,12 +1029,18 @@ public class SettingsController extends WalletFormController implements Initiali
         }
     }
 
+    private static Wallet addChildWallet(Wallet masterWallet, StandardAccount standardAccount) {
+        Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+        SameSeedChildWallets.clearLink(childWallet);
+        return childWallet;
+    }
+
     private void addAndSaveAccount(Wallet masterWallet, StandardAccount standardAccount, Key key) {
         List<Wallet> childWallets;
         if(standardAccount == StandardAccount.WHIRLPOOL_PREMIX) {
             childWallets = AppServices.addWhirlpoolWallets(masterWallet, getWalletForm().getWalletId(), getWalletForm().getStorage());
         } else {
-            Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+            Wallet childWallet = addChildWallet(masterWallet, standardAccount);
             EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
             childWallets = List.of(childWallet);
         }
@@ -1120,7 +1135,7 @@ public class SettingsController extends WalletFormController implements Initiali
         }
 
         if(openMasterWallet.getLitVmLink() != null) {
-            LitVmLinkDialog.unlink(openMasterWallet, linkLitVm.getScene().getWindow());
+            LitVmLinkDialog.unlink(openMasterWallet, walletForm.getStorage(), linkLitVm.getScene().getWindow());
         } else {
             LitVmLinkDialog.link(openMasterWallet, walletForm.getStorage(), linkLitVm.getScene().getWindow());
         }
@@ -1129,11 +1144,9 @@ public class SettingsController extends WalletFormController implements Initiali
     @Subscribe
     public void walletLitVmChanged(WalletLitVmChangedEvent event) {
         Wallet openMasterWallet = getOpenMasterWallet();
-        if(openMasterWallet != null && event.getWallet() == openMasterWallet) {
-            //Keep the edited copy in step, so a password change re-encrypts the link and Apply does not drop it
-            Wallet wallet = walletForm.getWallet();
-            Wallet masterWalletCopy = wallet.isMasterWallet() ? wallet : wallet.getMasterWallet();
-            masterWalletCopy.setLitVmLink(openMasterWallet.getLitVmLink() == null ? null : openMasterWallet.getLitVmLink().copy());
+        if(openMasterWallet != null && (event.getWallet() == openMasterWallet || event.getWallet().getMasterWallet() == openMasterWallet)) {
+            //Keep the edited copy in step, so a password change re-encrypts the link and Apply does not drop it, or bring back one that was removed
+            ((SettingsWalletForm)walletForm).litVmLinkChanged(event.getWallet());
             updateLinkLitVm();
         }
     }
@@ -1374,6 +1387,7 @@ public class SettingsController extends WalletFormController implements Initiali
 
                     ((SettingsWalletForm)walletForm).setEncryptionPubKey(Storage.NO_PASSWORD_KEY, deleteBackups);
                     walletForm.saveAndRefresh();
+                    ((SettingsWalletForm)walletForm).showBackupsKept();
                     EventManager.get().post(new RequestOpenWalletsEvent());
                 } catch (Exception e) {
                     showSaveError(e);
@@ -1416,6 +1430,7 @@ public class SettingsController extends WalletFormController implements Initiali
                         ((SettingsWalletForm)walletForm).lockCopy(key, encryptionPubKey);
                         ((SettingsWalletForm)walletForm).setEncryptionPubKey(encryptionPubKey, deleteBackups || dlg.isDeleteBackups());
                         walletForm.saveAndRefresh();
+                        ((SettingsWalletForm)walletForm).showBackupsKept();
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
                         showSaveError(e);

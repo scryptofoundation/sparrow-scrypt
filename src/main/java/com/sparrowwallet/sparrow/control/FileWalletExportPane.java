@@ -3,6 +3,7 @@ package com.sparrowwallet.sparrow.control;
 import com.sparrowwallet.drongo.KeyPurpose;
 import com.sparrowwallet.drongo.OutputDescriptor;
 import com.sparrowwallet.drongo.SecureString;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.hummingbird.UR;
 import com.sparrowwallet.hummingbird.registry.RegistryItem;
@@ -137,7 +138,8 @@ public class FileWalletExportPane extends TitledDescriptionPane {
                 });
                 decryptWalletService.setOnFailed(workerStateEvent -> {
                     EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Failed"));
-                    setError("Export Error", decryptWalletService.getException().getMessage());
+                    Throwable exception = decryptWalletService.getException();
+                    setError("Export Error", exception instanceof KeyCrypterException ? "Incorrect password. Nothing was exported." : exception.getMessage());
                 });
                 EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.START, "Decrypting wallet..."));
                 decryptWalletService.start();

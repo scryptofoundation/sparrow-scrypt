@@ -36,7 +36,7 @@ class LitVmSettingsView extends VBox {
         unlinkNote.setWrapText(true);
         unlinkNote.setMaxWidth(620);
         Button unlink = new Button("Unlink LitVM...");
-        unlink.setOnAction(e -> LitVmLinkDialog.unlink(context.masterWallet(), context.window()));
+        unlink.setOnAction(e -> LitVmLinkDialog.unlink(context.masterWallet(), context.walletForm.getStorage(), context.window()));
 
         getChildren().addAll(title, grid, unlinkNote, unlink);
     }

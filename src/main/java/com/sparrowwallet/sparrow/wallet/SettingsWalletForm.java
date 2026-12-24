@@ -19,6 +19,8 @@ import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import javafx.beans.property.BooleanProperty;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonType;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -34,11 +36,15 @@ public class SettingsWalletForm extends WalletForm {
     public static final String SAVE_INCOMPLETE = "The change could not be saved completely. Do not change anything else. Close the app, open it again and try your old password first, " +
             "then the new one. Keep this file and all backups.";
 
+    public static final String BACKUPS_KEPT = "Old backups were kept. They still open with your earlier password. When every account has opened with the new password, you can delete them yourself.";
+    public static final String BACKUPS_WITHOUT_PASSWORD_KEPT = "Old backups were kept. They still open without a password. When every account has opened with the new password, you can delete them yourself.";
+
     private Wallet walletCopy;
     private final WalletForm appWalletForm;
     private ECKey copyPubKey;       //the key of the wallet file which the keystores in the copy are encrypted with
     private ECKey requestedPubKey;  //the key this form has last set on the storage, until the copy is saved or dropped
     private boolean saveFailed;     //whether the copy has taken the place of the open wallet without being saved for certain
+    private String backupsKept;     //what to say after the save where backups were to be deleted and are not
     private boolean copyUnlocked;   //whether the keystores in the copy were decrypted to be encrypted with another key
 
     public SettingsWalletForm(Storage storage, Wallet currentWallet, WalletForm appWalletForm) {
@@ -138,6 +144,13 @@ public class SettingsWalletForm extends WalletForm {
             revert();
             throw e;
         }
+
+        //A copy of the link in an account may be older than the password, and stays in the file as it is. The master wallet's own is the one in use
+        LitVmLink litVmLink = getMasterWalletCopy().getLitVmLink();
+        if(litVmLink != null && litVmLink.isEncrypted()) {
+            revert();
+            throw new PasswordNotChangedException(PasswordNotChangedException.LITVM_LOCKED, true);
+        }
         copyUnlocked = true;
     }
 
@@ -204,8 +217,8 @@ public class SettingsWalletForm extends WalletForm {
 
     //A keystore that is encrypted already is not encrypted again, and one that the copy does not have is not changed in the file
     private void checkAllUnlocked() throws StorageException {
-        Wallet masterWalletCopy = walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
-        boolean encrypted = getCopiesToEncrypt().stream().anyMatch(Wallet::isEncrypted);
+        Wallet masterWalletCopy = getMasterWalletCopy();
+        boolean encrypted = getCopiesToEncrypt().stream().anyMatch(KeysCheck::isLocked);
         if(encrypted && !copyUnlocked) {
             //A file without a password has keys which are locked with another one
             revert();
@@ -239,10 +252,25 @@ public class SettingsWalletForm extends WalletForm {
 
     //A wallet encrypts and decrypts its nested wallets along with itself
     private List<Wallet> getCopiesToEncrypt() {
-        return (walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet()).getAllWallets();
+        return getMasterWalletCopy().getAllWallets();
     }
 
-    /** Sets the key to save the wallet file with, once the keystores in the copy have been encrypted with it. */
+    private Wallet getMasterWalletCopy() {
+        return walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
+    }
+
+    /** Takes over the LitVM link of an open wallet of the file, or that it has none any more. */
+    public void litVmLinkChanged(Wallet changedWallet) {
+        Wallet copy = changedWallet == wallet ? walletCopy : (changedWallet.isMasterWallet() ? getMasterWalletCopy() : getMasterWalletCopy().getChildWallet(changedWallet.getName()));
+        if(copy != null) {
+            copy.setLitVmLink(changedWallet.getLitVmLink() == null ? null : changedWallet.getLitVmLink().copy());
+        }
+    }
+
+    /**
+     * Sets the key to save the wallet file with, once the keystores in the copy have been encrypted with it. Backups are only deleted where a single
+     * write changes everything in the file, as they are the way back if one of several fails.
+     */
     public void setEncryptionPubKey(ECKey encryptionPubKey, boolean deleteBackups) throws StorageException {
         checkCopyCurrent();
         if(copyUnlocked) {
@@ -251,7 +279,39 @@ public class SettingsWalletForm extends WalletForm {
             copyUnlocked = false;
         }
         requestedPubKey = encryptionPubKey;
-        getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups);
+        boolean singleWrite = isSingleWrite();
+        backupsKept = !deleteBackups || singleWrite || !getStorage().hasBackups() ? null : (Storage.NO_PASSWORD_KEY.equals(copyPubKey) ? BACKUPS_WITHOUT_PASSWORD_KEPT : BACKUPS_KEPT);
+        getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups && singleWrite);
+    }
+
+    //The accounts which were not opened are among the child wallets too
+    private boolean isSingleWrite() {
+        Wallet masterWallet = getMasterWallet();
+        LitVmLink litVmLink = masterWallet.getLitVmLink();
+        return masterWallet.getChildWallets().isEmpty() && (litVmLink == null || !litVmLink.isSeparateAccount())
+                && !saveFailed && !isRefreshNecessary(wallet, walletCopy) && !isLabelChanged(wallet, walletCopy) && Objects.equals(wallet.getWatchLast(), walletCopy.getWatchLast());
+    }
+
+    private static boolean isLabelChanged(Wallet original, Wallet changed) {
+        for(int i = 0; i < original.getKeystores().size(); i++) {
+            if(!Objects.equals(original.getKeystores().get(i).getLabel(), changed.getKeystores().get(i).getLabel())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** What to tell the user after a save where backups were to be deleted and were kept, or null. */
+    public String getBackupsKept() {
+        return backupsKept;
+    }
+
+    public void showBackupsKept() {
+        if(backupsKept != null) {
+            AppServices.showAlertDialog("Backups Kept", backupsKept, Alert.AlertType.INFORMATION, ButtonType.OK);
+            backupsKept = null;
+        }
     }
 
     /** The title to report a failed save with. */
@@ -370,15 +430,25 @@ public class SettingsWalletForm extends WalletForm {
         }
     }
 
-    //A password change re-encrypts a separate LitVM account's secret along with the keystores
+    //A password change re-encrypts a separate LitVM account's secret along with the keystores, also the copies of it that are in accounts
     private void postEncryptionChangedLitVmLink() {
         Wallet masterWallet = getMasterWallet();
-        Wallet masterWalletCopy = walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
-        LitVmLink litVmLink = masterWallet.getLitVmLink();
-        LitVmLink litVmLinkCopy = masterWalletCopy.getLitVmLink();
+        Wallet masterWalletCopy = getMasterWalletCopy();
+        postEncryptionChangedLitVmLink(masterWallet, masterWalletCopy);
+        for(Wallet childWallet : masterWallet.getChildWallets()) {
+            Wallet childWalletCopy = masterWalletCopy.getChildWallet(childWallet.getName());
+            if(childWalletCopy != null) {
+                postEncryptionChangedLitVmLink(childWallet, childWalletCopy);
+            }
+        }
+    }
+
+    private static void postEncryptionChangedLitVmLink(Wallet original, Wallet changed) {
+        LitVmLink litVmLink = original.getLitVmLink();
+        LitVmLink litVmLinkCopy = changed.getLitVmLink();
         if(litVmLink != null && litVmLinkCopy != null && !Objects.equals(litVmLink.getEncryptedData(), litVmLinkCopy.getEncryptedData())) {
-            masterWallet.setLitVmLink(litVmLinkCopy.copy());
-            EventManager.get().post(new WalletLitVmChangedEvent(masterWallet));
+            original.setLitVmLink(litVmLinkCopy.copy());
+            EventManager.get().post(new WalletLitVmChangedEvent(original));
         }
     }
 

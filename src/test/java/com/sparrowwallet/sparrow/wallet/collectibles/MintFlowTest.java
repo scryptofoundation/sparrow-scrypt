@@ -112,14 +112,16 @@ public class MintFlowTest {
         Assertions.assertTrue(decryptedMaster.getChildWallet(child.getName()).isEncrypted());
 
         WalletNode node = child.getFreshNode(KeyPurpose.RECEIVE);
-        Wallet decrypted = MintFlow.decryptedCopy(child, "pass");
+        Wallet decrypted = child.copy();
+        decrypted.decrypt("pass");
         Assertions.assertFalse(decrypted.isEncrypted());
         Assertions.assertArrayEquals(node.getPubKey().getPubKey(),
                 decrypted.getKeystores().getFirst().getKey(new WalletNode(decrypted, node.getDerivationPath())).getPubKey());
         Assertions.assertTrue(child.isEncrypted(), "the open wallet stays encrypted");
         decrypted.clearPrivate();
 
-        Wallet funding = MintFlow.decryptedCopy(segwit, "pass");
+        Wallet funding = segwit.copy();
+        funding.decrypt("pass");
         Assertions.assertFalse(funding.isEncrypted());
         funding.clearPrivate();
     }

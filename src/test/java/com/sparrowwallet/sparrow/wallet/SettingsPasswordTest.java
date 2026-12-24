@@ -26,6 +26,7 @@ import com.sparrowwallet.sparrow.event.WalletFilePasswordChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletLabelChangedEvent;
 import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
+import com.sparrowwallet.sparrow.io.LitVmLinks;
 import com.sparrowwallet.sparrow.io.PersistenceType;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
@@ -49,11 +50,13 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -68,6 +71,7 @@ public class SettingsPasswordTest {
     @TempDir
     private static Path tempHome;
 
+    private static final String PASSPHRASE = "throwaway";
     private static final String LITVM_KEY = String.format("%064x", 7);
     private static final Consumer<SettingsWalletForm> GAP_LIMIT = form -> form.gapLimitChanged(form.getWallet().getGapLimit() + 5);
     private static final Consumer<SettingsWalletForm> LABEL = form -> form.getWallet().getKeystores().getFirst().setLabel("Renamed");
@@ -125,6 +129,7 @@ public class SettingsPasswordTest {
         private boolean savingFails;
         private boolean savingFailsHalfway;
         private boolean deleteBackups;
+        private Wallet failingUpdate;       //the writes of this wallet fail, which the app only logs
         private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db")) {
             @Override
             public void saveWallet(Wallet wallet) throws IOException, StorageException {
@@ -144,10 +149,19 @@ public class SettingsPasswordTest {
                 }
                 super.saveWallet(wallet);
             }
+
+            @Override
+            public void updateWallet(Wallet wallet) throws IOException, StorageException {
+                if(wallet != failingUpdate) {
+                    super.updateWallet(wallet);
+                }
+            }
         };
         private final Wallet masterWallet = new Wallet("password");
         private final String secret;
         private final Map<String, String> ownSecrets = new HashMap<>();     //of the accounts whose seed is not the one of the master wallet, by name
+        private final List<String> staleLinks = new ArrayList<>();     //the accounts holding a copy of the LitVM link that is locked with an earlier password
+        private final List<Wallet> applied = new ArrayList<>();     //the open wallets whose gap limit and label are to be in the file
         private String password;
 
         OpenWallet(String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
@@ -207,14 +221,27 @@ public class SettingsPasswordTest {
         /** Adds an account to the open wallet, with its keys encrypted as the others, without telling the open pages. It may be left unsaved, as one still to be completed is. */
         Wallet addAccount(Function<Wallet, Wallet> account, boolean save) throws Exception {
             if(password != null) {
-                masterWallet.decrypt(key(storage.getEncryptionKey(password)));
+                Assertions.assertTrue(SameSeedChildWallets.unlock(masterWallet, key(storage.getEncryptionKey(password))));
             }
             Wallet childWallet = account.apply(masterWallet);
+            SameSeedChildWallets.clearLink(childWallet);
             encrypt(masterWallet, password);
             if(save) {
                 storage.saveWallet(childWallet);
             }
             return childWallet;
+        }
+
+        /** Gives the account a copy of the LitVM link as earlier versions did, locked with the password. */
+        LitVmLink addOldLink(int index, String linkPassword) throws Exception {
+            Wallet childWallet = masterWallet.getChildWallets().get(index - 1);
+            LitVmLink link = LitVmLink.fromPrivateKey(LITVM_KEY);
+            childWallet.setLitVmLink(linkPassword == null ? link : link.encrypt(key(storage.getEncryptionKey(linkPassword))));
+            storage.saveWallet(childWallet);
+            if(!Objects.equals(linkPassword, password)) {
+                staleLinks.add(childWallet.getName());
+            }
+            return childWallet.getLitVmLink();
         }
 
         /** Locks the keys of the account in the file with another password than the one the file has. */
@@ -255,11 +282,12 @@ public class SettingsPasswordTest {
         /** Closes the file, and returns everything stored in it for the account, or for all with null. */
         List<String> rows(String account) throws Exception {
             storage.closeAndWait();
-            String filePassword = Utils.bytesToHex(ECKey.fromPublicOnly(storage.getEncryptionKey(password)).getPubKey());
+            String filePassword = password == null ? null : Utils.bytesToHex(ECKey.fromPublicOnly(storage.getEncryptionKey(password)).getPubKey());
             String database = storage.getWalletFile().getAbsolutePath().replace(".mv.db", "");
             Class.forName("org.h2.Driver");
             List<String> rows = new ArrayList<>();
-            try(Connection connection = DriverManager.getConnection("jdbc:h2:" + database + ";DATABASE_TO_UPPER=false;CIPHER=AES", "sa", filePassword + " ");
+            try(Connection connection = DriverManager.getConnection("jdbc:h2:" + database + ";DATABASE_TO_UPPER=false" + (filePassword == null ? "" : ";CIPHER=AES"), "sa",
+                    filePassword == null ? "" : filePassword + " ");
                 Statement statement = connection.createStatement(); ResultSet resultSet = statement.executeQuery("SCRIPT NOSETTINGS")) {
                 while(resultSet.next()) {
                     String row = resultSet.getString(1);
@@ -281,14 +309,19 @@ public class SettingsPasswordTest {
             save(form);
         }
 
-        /** Applies a change in the form with the present password. The page may refuse to save for this one reason, and then the file is to be as it was. */
+        /** Applies a change in the form with the present password. The page was told of every password change, so it is to be saved. */
         void apply(SettingsWalletForm form, Consumer<SettingsWalletForm> change) throws Exception {
             change.accept(form);
-            try {
-                save(form);
-            } catch(StorageException e) {
-                Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, e.getMessage());
-            }
+            save(form);
+            Wallet live = getLive(form);
+            Assertions.assertEquals(form.getWallet().getGapLimit(), live.getGapLimit());
+            Assertions.assertEquals(form.getWallet().getKeystores().getFirst().getLabel(), live.getKeystores().getFirst().getLabel());
+            applied.add(live);
+        }
+
+        private Wallet getLive(SettingsWalletForm form) {
+            Wallet liveMaster = form.getMasterWallet();
+            return form.getWallet().isMasterWallet() ? liveMaster : liveMaster.getChildWallet(form.getWallet().getName());
         }
 
         private void save(SettingsWalletForm form) throws Exception {
@@ -310,9 +343,7 @@ public class SettingsPasswordTest {
             awaitWritten(liveMaster);
 
             //Every open settings page takes over a changed LitVM link, see SettingsController.walletLitVmChanged
-            for(SettingsWalletForm openForm : openForms) {
-                masterCopy(openForm).setLitVmLink(liveMaster.getLitVmLink().copy());
-            }
+            tellLinksChanged(liveMaster);
         }
 
         /** The label of this event is read on the thread that writes the file, after everything queued before it. */
@@ -328,11 +359,14 @@ public class SettingsPasswordTest {
             Assertions.assertTrue(written.await(1, TimeUnit.MINUTES), "the wallet file was not written in time");
         }
 
-        private Wallet masterCopy(SettingsWalletForm form) {
-            return form.getWallet().isMasterWallet() ? form.getWallet() : form.getWallet().getMasterWallet();
+        private void tellLinksChanged(Wallet liveMaster) {
+            for(SettingsWalletForm openForm : openForms) {
+                openForm.litVmLinkChanged(liveMaster);
+                liveMaster.getChildWallets().forEach(openForm::litVmLinkChanged);
+            }
         }
 
-        /** Closes the file, opens it with the present password, and reads every secret with it. */
+        /** Closes the file, opens it with the present password as the app does, and reads every secret with it. */
         void assertOpensWithPresentPassword(int accounts) throws Exception {
             storage.closeAndWait();
             Storage reopened = new Storage(PersistenceType.DB, storage.getWalletFile());
@@ -343,7 +377,19 @@ public class SettingsPasswordTest {
                 Assertions.assertEquals(accounts, wallets.size());
 
                 List<String> wrong = new ArrayList<>();
+                for(Keystore keystore : walletAndKey.getWallet().getKeystores()) {
+                    if(keystore.hasSeed() && keystore.getSeed().needsPassphrase()) {
+                        //The app would ask for it here
+                        keystore.getSeed().setPassphrase(PASSPHRASE);
+                    }
+                }
                 for(Wallet wallet : wallets) {
+                    try {
+                        reopened.restorePublicKeysFromSeed(wallet, walletAndKey.getKey());
+                    } catch(KeysLockedException e) {
+                        wrong.add(wallet.getName() + " is not opened");
+                    }
+                    Assertions.assertTrue(wallet.getKeystores().stream().allMatch(keystore -> keystore.getExtendedPublicKey() != null), wallet.getName());
                     Keystore keystore = wallet.getKeystores().getFirst();
                     if(!opens(keystore.isEncrypted(), () -> {
                         if(keystore.isEncrypted()) {
@@ -354,14 +400,34 @@ public class SettingsPasswordTest {
                         wrong.add(wallet.getName());
                     }
                 }
-                LitVmLink link = walletAndKey.getWallet().getLitVmLink();
-                if(!opens(link.isEncrypted(), () -> LITVM_KEY.equals(Utils.bytesToHex((link.isEncrypted() ? link.decrypt(walletAndKey.getKey()) : link).getSecretBytes())))) {
-                    wrong.add("LitVM");
+                for(Wallet wallet : LitVmLinks.getLinkedWallets(walletAndKey.getWallet())) {
+                    LitVmLink link = wallet.getLitVmLink();
+                    boolean opened = opens(link.isEncrypted() || !link.isSeparateAccount(), () -> !link.isSeparateAccount()
+                            || LITVM_KEY.equals(Utils.bytesToHex((link.isEncrypted() ? link.decrypt(walletAndKey.getKey()) : link).getSecretBytes())));
+                    if(opened == staleLinks.contains(wallet.getName())) {
+                        wrong.add("LitVM in " + wallet.getName());
+                    }
                 }
                 Assertions.assertEquals(List.of(), wrong, "these do not open with the wallet's password");
+                for(Wallet live : applied) {
+                    Wallet saved = live.isMasterWallet() ? walletAndKey.getWallet() : walletAndKey.getWallet().getChildWallet(live.getName());
+                    Assertions.assertEquals(live.getGapLimit(), saved.getGapLimit());
+                    Assertions.assertEquals(live.getKeystores().getFirst().getLabel(), saved.getKeystores().getFirst().getLabel());
+                }
             } finally {
                 reopened.closeAndWait();
             }
+        }
+
+        /** Changes the link of the open master wallet, and saves it. */
+        void setLink(LitVmLink link) throws Exception {
+            masterWallet.setLitVmLink(link);
+            storage.saveWallet(masterWallet);
+        }
+
+        /** Closes the file, and returns what is stored in it of LitVM links. */
+        List<String> linkRows() throws Exception {
+            return rows(null).stream().filter(row -> row.contains("\"litVmLink\"")).toList();
         }
 
         /** Copies the file as it is into the folder its backups are looked for in. */
@@ -477,7 +543,7 @@ public class SettingsPasswordTest {
 
     @Test
     public void walletWithPassphrase() throws Exception {
-        Keystore keystore = seedKeystore("throwaway");
+        Keystore keystore = seedKeystore(PASSPHRASE);
         Assertions.assertTrue(keystore.getSeed().needsPassphrase());
         openTwoPagesAndChange(new OpenWallet(keystore, "one", List.of(ACCOUNT_1)), "two", 0, 1, GAP_LIMIT, 2);
     }
@@ -1038,14 +1104,264 @@ public class SettingsPasswordTest {
         }
     }
 
+    /** One write changes everything there is, so the backups are not needed once it is done. */
     @Test
     public void backupsAreDeletedAfterASave() throws Exception {
-        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        wallet.setLink(LitVmLink.fromWalletSeed(seedKeystore("").getSeed(), 0));
         File backup = wallet.backup();
         wallet.deleteBackups = true;
-        wallet.changePassword(wallet.settings(0), "two");
+        SettingsWalletForm form = wallet.settings(0);
+        wallet.changePassword(form, "two");
         Assertions.assertFalse(backup.exists());
+        Assertions.assertNull(form.getBackupsKept());
+        wallet.assertOpensWithPresentPassword(1);
+    }
+
+    /** The accounts are written one after the other, and a write that fails is only logged. */
+    @Test
+    public void backupsStayWhereAnAccountIsNotWritten() throws Exception {
+        for(int failing : List.of(1, 2)) {
+            OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+            File backup = wallet.backup();
+            wallet.deleteBackups = true;
+            wallet.failingUpdate = wallet.masterWallet.getChildWallets().get(failing - 1);
+            SettingsWalletForm form = wallet.settings(0);
+            wallet.changePassword(form, "two");
+            wallet.storage.closeAndWait();
+            Assertions.assertTrue(backup.exists(), "the backup was deleted");
+            Assertions.assertEquals(SettingsWalletForm.BACKUPS_KEPT, form.getBackupsKept());
+
+            Storage backupStorage = new Storage(PersistenceType.DB, backup);
+            try {
+                WalletAndKey walletAndKey = backupStorage.loadEncryptedWallet("one");
+                backupStorage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
+                for(WalletAndKey account : walletAndKey.getChildWallets().keySet()) {
+                    backupStorage.restorePublicKeysFromSeed(account.getWallet(), account.getKey());
+                }
+                Assertions.assertEquals(2, walletAndKey.getChildWallets().size());
+            } finally {
+                backupStorage.closeAndWait();
+            }
+        }
+    }
+
+    @Test
+    public void backupsStayWhereMoreThanThePasswordChanges() throws Exception {
+        for(Consumer<SettingsWalletForm> change : List.of(GAP_LIMIT, LABEL)) {
+            OpenWallet wallet = new OpenWallet("one", List.of());
+            wallet.setLink(null);
+            assertBackupsStay(wallet, "two", change, SettingsWalletForm.BACKUPS_KEPT);
+        }
+
+        //A separate LitVM key is written on its own
+        assertBackupsStay(new OpenWallet("one", List.of()), "two", form -> {}, SettingsWalletForm.BACKUPS_KEPT);
+        assertBackupsStay(new OpenWallet(null, List.of()), "two", form -> {}, SettingsWalletForm.BACKUPS_WITHOUT_PASSWORD_KEPT);
+    }
+
+    private void assertBackupsStay(OpenWallet wallet, String newPassword, Consumer<SettingsWalletForm> change, String words) throws Exception {
+        File backup = wallet.backup();
+        wallet.deleteBackups = true;
+        SettingsWalletForm form = wallet.settings(0);
+        change.accept(form);
+        wallet.changePassword(form, newPassword);
+        Assertions.assertTrue(backup.exists(), "the backup was deleted");
+        Assertions.assertEquals(words, form.getBackupsKept());
+        wallet.assertOpensWithPresentPassword(1);
+    }
+
+    @Test
+    public void newAccountGetsNoLink() throws Exception {
+        for(Function<Wallet, Wallet> account : List.of(ACCOUNT_1, Wallet::addTaprootChildWallet, Wallet::addMwebChildWallet)) {
+            OpenWallet wallet = new OpenWallet("one", List.of());
+            Wallet added = wallet.addAccount(account, true);
+            Assertions.assertNull(added.getLitVmLink());
+            Assertions.assertNotNull(wallet.masterWallet.getLitVmLink());
+            wallet.changePassword(wallet.settings(0), "two");
+            wallet.assertOpensWithPresentPassword(2);
+            Assertions.assertEquals(1, wallet.linkRows().size());
+        }
+    }
+
+    /** Earlier versions gave each new account a copy of the link, and a password change wrote only the one of the master wallet anew. */
+    @Test
+    public void copiedLinkFollowsThePassword() throws Exception {
+        for(int page : List.of(0, 1, 2)) {
+            OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+            wallet.addOldLink(1, "one");
+            wallet.changePassword(wallet.settings(page), "two");
+            wallet.assertOpensWithPresentPassword(3);
+            Assertions.assertEquals(2, wallet.linkRows().size());
+        }
+    }
+
+    @Test
+    public void copiedLinkOfAnEarlierPasswordStaysAsItIs() throws Exception {
+        for(String newPassword : Arrays.asList("two", null)) {
+            OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+            Object locked = wallet.addOldLink(1, "old").getEncryptedData();
+            SettingsWalletForm form = wallet.settings(0);
+            wallet.changePassword(form, newPassword);
+            wallet.apply(form, GAP_LIMIT);
+            Assertions.assertEquals(locked, form.getMasterWallet().getChildWallets().getFirst().getLitVmLink().getEncryptedData());
+            wallet.assertOpensWithPresentPassword(3);
+            Assertions.assertEquals(2, wallet.linkRows().size());
+        }
+    }
+
+    /** The account's own keys decide whether it opens. */
+    @Test
+    public void accountWithACopiedLinkOfAnEarlierPasswordOpens() throws Exception {
+        for(String password : Arrays.asList("one", null)) {
+            OpenWallet wallet = new OpenWallet(password, List.of(ACCOUNT_1, ACCOUNT_2));
+            wallet.addOldLink(1, "old");
+            wallet.assertOpensWithPresentPassword(3);
+        }
+    }
+
+    /** The accounts open, and the password is not changed over the head of the link. After unlinking it can be. */
+    @Test
+    public void linkInUseLockedWithAnEarlierPassword() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        wallet.setLink(LitVmLink.fromPrivateKey(LITVM_KEY).encrypt(wallet.key(wallet.storage.getEncryptionKey("old"))));
+        wallet.staleLinks.add(wallet.storage.getWalletFile().getName().replace(".mv.db", ""));
+        Key key = wallet.key(wallet.storage.getEncryptionKey("one"));
+        Object locked = wallet.masterWallet.getLitVmLink().getEncryptedData();
+        Assertions.assertTrue(LitVmLinks.isLocked(wallet.masterWallet, key));
+        Assertions.assertTrue(LitVmLinks.isLocked(wallet.masterWallet, null));
+
+        SettingsWalletForm form = wallet.settings(1);
+        ECKey filePubKey = wallet.storage.getEncryptionPubKey();
+        PasswordNotChangedException refusal = Assertions.assertThrows(PasswordNotChangedException.class, () -> form.unlockCopy(key));
+        Assertions.assertEquals(PasswordNotChangedException.LITVM_LOCKED, refusal.getMessage());
+        Assertions.assertTrue(form.getWallet().isEncrypted());
+        Assertions.assertEquals(filePubKey, wallet.storage.getEncryptionPubKey());
+
+        //Adding an account would decrypt the open wallet and encrypt it again
+        Assertions.assertEquals(LitVmLinks.LOCKED, Assertions.assertThrows(StorageException.class, () -> KeysCheck.check(wallet.masterWallet, key)).getMessage());
+        Assertions.assertTrue(KeysCheck.isLocked(wallet.masterWallet));
+        Assertions.assertEquals(locked, wallet.masterWallet.getLitVmLink().getEncryptedData());
+
+        LitVmLinks.unlink(wallet.masterWallet, wallet.storage);
+        wallet.tellLinksChanged(wallet.masterWallet);
+        wallet.changePassword(form, "two");
         wallet.assertOpensWithPresentPassword(2);
+        Assertions.assertEquals(List.of(), wallet.linkRows());
+    }
+
+    /** What comes out with a wrong key is told by the address of the link. */
+    @Test
+    public void linkThatOnlySeemsToOpenStaysLocked() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        LitVmLink link = LitVmLink.fromPrivateKey(LITVM_KEY);
+        Key fileKey = wallet.key(wallet.storage.getEncryptionKey("one"));
+        LitVmLink locked = null;
+        for(int i = 1; i < 20000 && locked == null; i++) {
+            LitVmLink candidate = link.encrypt(new Key(Utils.hexToBytes(String.format("%064x", i)), fileKey.getSalt(), EncryptionType.Deriver.ARGON2));
+            try {
+                candidate.decrypt(fileKey);
+                locked = candidate;
+            } catch(RuntimeException e) {
+                //Noticed, as most are
+            }
+        }
+        Assertions.assertNotNull(locked);
+
+        Wallet copy = wallet.masterWallet.copy();
+        copy.setLitVmLink(locked);
+        Assertions.assertTrue(LitVmLinks.isLocked(copy, fileKey));
+        KeysCheck.decrypt(copy, fileKey);
+        Assertions.assertFalse(KeysCheck.isLocked(copy));
+        Assertions.assertEquals(locked.getEncryptedData(), copy.getLitVmLink().getEncryptedData());
+        wallet.storage.closeAndWait();
+    }
+
+    /** No key of it is left in the file, whichever wallet holds a copy, and a page that was open does not bring it back. */
+    @Test
+    public void unlinkReachesEveryAccount() throws Exception {
+        for(String password : Arrays.asList("one", null)) {
+            for(int page : List.of(0, 1)) {
+                OpenWallet wallet = new OpenWallet(password, List.of(ACCOUNT_1, ACCOUNT_2));
+                wallet.addOldLink(1, password);
+                wallet.addOldLink(2, "old");
+                SettingsWalletForm form = wallet.settings(page);
+                LitVmLinks.unlink(wallet.masterWallet, wallet.storage);
+                wallet.awaitWritten(wallet.masterWallet);
+                wallet.tellLinksChanged(wallet.masterWallet);
+                wallet.apply(form, GAP_LIMIT);
+                wallet.changePassword(form, "two");
+                wallet.assertOpensWithPresentPassword(3);
+                Assertions.assertEquals(List.of(), wallet.linkRows());
+            }
+        }
+    }
+
+    @Test
+    public void otherAccountIsNamedWhereItIsUnlinked() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        wallet.addOldLink(1, "one");
+        Assertions.assertEquals("", LitVmLinks.getOtherAccounts(wallet.masterWallet));
+        LitVmLink other = LitVmLink.fromPrivateKey(String.format("%064x", 8));
+        wallet.masterWallet.getChildWallets().getLast().setLitVmLink(other);
+        Assertions.assertEquals("This wallet file also holds the key of another LitVM account, which is removed too:\n" + other.getAddress() + " (in Account #2)",
+                LitVmLinks.getOtherAccounts(wallet.masterWallet));
+        wallet.storage.closeAndWait();
+    }
+
+    /** The app names the account, as where the file has a password. */
+    @Test
+    public void accountLockedInAFileWithoutPassword() throws Exception {
+        OpenWallet wallet = new OpenWallet(null, List.of(ACCOUNT_1, ACCOUNT_2));
+        Wallet locked = wallet.masterWallet.getChildWallets().getFirst();
+        locked.encrypt(wallet.key(wallet.storage.getEncryptionKey("old")));
+        wallet.storage.saveWallet(locked);
+        wallet.storage.closeAndWait();
+
+        Storage reopened = new Storage(PersistenceType.DB, wallet.storage.getWalletFile());
+        try {
+            WalletAndKey walletAndKey = reopened.loadUnencryptedWallet();
+            reopened.restorePublicKeysFromSeed(walletAndKey.getWallet(), null);
+            for(WalletAndKey account : walletAndKey.getChildWallets().keySet()) {
+                if(account.getWallet().getName().equals(locked.getName())) {
+                    KeysLockedException exception = Assertions.assertThrows(KeysLockedException.class, () -> reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey()));
+                    Assertions.assertTrue(KeysLockedException.getMissingMessage(walletAndKey.getWallet(), Map.of(account.getWallet(), exception)).startsWith("The account Account #1 could not be opened"));
+                } else {
+                    reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey());
+                }
+            }
+        } finally {
+            reopened.closeAndWait();
+        }
+    }
+
+    /** A new wallet for another coin, an export and a signature are all made from what this gives. */
+    @Test
+    public void wrongPasswordThatSeemsToOpenTheKeys() throws Exception {
+        MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
+        for(Keystore keystore : List.of(seedKeystore(""), Keystore.fromMasterPrivateExtendedKey(masterKey, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()))) {
+            OpenWallet wallet = new OpenWallet(keystore, "one", List.of());
+            Wallet opened = wallet.masterWallet.copy();
+            opened.decrypt(wallet.key(wallet.storage.getEncryptionKey("one")));
+            Keystore original = opened.getKeystores().getFirst();
+            for(String typed : List.of("wrong", "one")) {
+                Key typedKey = wallet.key(wallet.storage.getEncryptionKey(typed));
+                Keystore locked;
+                int i = 1;
+                do {
+                    locked = original.copy();
+                    locked.encrypt(new Key(Utils.hexToBytes(String.format("%064x", i++)), typedKey.getSalt(), EncryptionType.Deriver.ARGON2));
+                } while(!seemsToOpen(locked, typedKey));
+
+                Wallet copy = wallet.masterWallet.copy();
+                copy.getKeystores().set(0, locked);
+                if(typed.equals("one")) {
+                    Assertions.assertTrue(Assertions.assertThrows(KeysLockedException.class, () -> wallet.storage.decryptWallet(copy, typed)).seemsToFit());
+                } else {
+                    Assertions.assertEquals(Storage.INCORRECT_PASSWORD, Assertions.assertThrows(KeyCrypterException.class, () -> wallet.storage.decryptWallet(copy, typed)).getMessage());
+                }
+            }
+            wallet.storage.closeAndWait();
+        }
     }
 
     @Test

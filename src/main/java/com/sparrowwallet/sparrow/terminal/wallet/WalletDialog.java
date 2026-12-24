@@ -21,6 +21,7 @@ import com.sparrowwallet.sparrow.io.Config;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.terminal.SparrowTerminal;
 import com.sparrowwallet.sparrow.wallet.Function;
+import com.sparrowwallet.sparrow.wallet.SameSeedChildWallets;
 import com.sparrowwallet.sparrow.wallet.WalletForm;
 import javafx.application.Platform;
 import org.slf4j.Logger;
@@ -83,7 +84,9 @@ public class WalletDialog extends DialogWindow {
                         EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Done"));
                         ECKey encryptionFullKey = keyDerivationService.getValue();
                         Key key = new Key(encryptionFullKey.getPrivKeyBytes(), getWalletForm().getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
-                        masterWallet.decrypt(key);
+                        if(!SameSeedChildWallets.unlock(masterWallet, key)) {
+                            return;
+                        }
                         addAndEncryptAccount(masterWallet, standardAccount, key);
                         if(postAddition != null) {
                             postAddition.run();
@@ -126,6 +129,7 @@ public class WalletDialog extends DialogWindow {
             childWallets = AppServices.addWhirlpoolWallets(masterWallet, getWalletForm().getWalletId(), getWalletForm().getStorage());
         } else {
             Wallet childWallet = masterWallet.addChildWallet(standardAccount);
+            SameSeedChildWallets.clearLink(childWallet);
             EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
             childWallets = List.of(childWallet);
         }

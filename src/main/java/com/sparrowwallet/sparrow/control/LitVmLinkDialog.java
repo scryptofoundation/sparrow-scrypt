@@ -12,7 +12,9 @@ import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.WalletLitVmChangedEvent;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
+import com.sparrowwallet.sparrow.io.LitVmLinks;
 import com.sparrowwallet.sparrow.io.Storage;
+import com.sparrowwallet.sparrow.io.StorageException;
 import javafx.geometry.Insets;
 import javafx.scene.control.*;
 import javafx.scene.layout.VBox;
@@ -149,7 +151,7 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
         return encrypted;
     }
 
-    public static void unlink(Wallet masterWallet, Window owner) {
+    public static void unlink(Wallet masterWallet, Storage storage, Window owner) {
         LitVmLink link = masterWallet.getLitVmLink();
         if(link == null) {
             return;
@@ -157,11 +159,18 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
 
         String detail = link.isSeparateAccount() ? "The separate account's " + (link.getSource() == LitVmLink.Source.MNEMONIC ? "seed words are" : "private key is")
                 + " removed from this wallet file. Make sure you have them elsewhere (e.g. MetaMask) before unlinking." : "The account can be linked again at any time from this wallet's seed.";
+        String otherAccounts = LitVmLinks.getOtherAccounts(masterWallet);
+        if(!otherAccounts.isEmpty()) {
+            detail += "\n\n" + otherAccounts;
+        }
         Optional<ButtonType> answer = AppServices.showWarningDialog("Unlink LitVM?", "Remove the LitVM sub-tab for " + link.getAddress() + "?\n\n" + detail, ButtonType.CANCEL, ButtonType.OK);
         if(answer.isPresent() && answer.get() == ButtonType.OK) {
-            link.clear();
-            masterWallet.setLitVmLink(null);
-            EventManager.get().post(new WalletLitVmChangedEvent(masterWallet));
+            try {
+                LitVmLinks.unlink(masterWallet, storage);
+            } catch(IOException | StorageException e) {
+                log.error("Error saving wallet", e);
+                AppServices.showErrorDialog("Error saving wallet", e.getMessage());
+            }
         }
     }
 
@@ -193,7 +202,7 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
             } catch(Exception e) {
                 log.error("Could not unlock the LitVM account", e);
                 //The password was verified against the wallet file before
-                AppServices.showErrorDialog("Could Not Unlock LitVM Account", e instanceof KeyCrypterException ? KeysLockedException.MESSAGE : e.getMessage());
+                AppServices.showErrorDialog("Could Not Unlock LitVM Account", link.isSeparateAccount() ? LitVmLinks.LOCKED : (e instanceof KeyCrypterException ? KeysLockedException.MESSAGE : e.getMessage()));
                 onAbort.run();
                 return;
             } finally {

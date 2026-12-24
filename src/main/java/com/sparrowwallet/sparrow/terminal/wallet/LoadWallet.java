@@ -10,6 +10,7 @@ import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.SparrowWallet;
 import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
+import com.sparrowwallet.sparrow.io.LitVmLinks;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.io.WalletAndKey;
@@ -110,6 +111,7 @@ public class LoadWallet implements Runnable {
     private void openWallet(Storage storage, WalletAndKey walletAndKey, Map<Wallet, KeysLockedException> lockedAccounts) {
         try {
             storage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
+            boolean litVmLocked = walletAndKey.getWallet().isMasterWallet() && LitVmLinks.isLocked(walletAndKey.getWallet(), walletAndKey.getKey());
             try {
                 walletAndKey.getWallet().checkWallet();
             } catch(InvalidWalletException e) {
@@ -126,6 +128,9 @@ public class LoadWallet implements Runnable {
                 });
                 if(!lockedAccounts.isEmpty()) {
                     Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getMissingMessage(walletAndKey.getWallet(), lockedAccounts)));
+                }
+                if(litVmLocked) {
+                    Platform.runLater(() -> showErrorDialog(LitVmLinks.LOCKED_TITLE, LitVmLinks.LOCKED));
                 }
             }
         } catch(KeysLockedException e) {

@@ -28,6 +28,7 @@ import com.sparrowwallet.sparrow.control.TrayManager;
 import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.*;
 import com.sparrowwallet.sparrow.net.*;
+import com.sparrowwallet.sparrow.wallet.SameSeedChildWallets;
 import io.reactivex.rxjavafx.schedulers.JavaFxScheduler;
 import io.reactivex.subjects.PublishSubject;
 import javafx.application.Application;
@@ -2027,6 +2028,7 @@ public class AppServices {
         for(StandardAccount whirlpoolAccount : StandardAccount.WHIRLPOOL_ACCOUNTS) {
             if(decryptedWallet.getChildWallet(whirlpoolAccount) == null) {
                 Wallet childWallet = decryptedWallet.addChildWallet(whirlpoolAccount);
+                SameSeedChildWallets.clearLink(childWallet);
                 childWallets.add(childWallet);
                 EventManager.get().post(new ChildWalletsAddedEvent(storage, decryptedWallet, childWallet));
             }

@@ -13,7 +13,10 @@ import com.sparrowwallet.sparrow.event.ChildWalletsAddedEvent;
 import com.sparrowwallet.sparrow.event.NewChildWalletSavedEvent;
 import com.sparrowwallet.sparrow.event.StorageEvent;
 import com.sparrowwallet.sparrow.event.TimedEvent;
+import com.sparrowwallet.sparrow.io.KeysCheck;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
+import com.sparrowwallet.sparrow.io.StorageException;
 import javafx.application.Platform;
 import javafx.scene.control.ButtonType;
 import javafx.stage.Window;
@@ -31,6 +34,8 @@ import java.util.function.Function;
  */
 public final class SameSeedChildWallets {
     private static final Logger log = LoggerFactory.getLogger(SameSeedChildWallets.class);
+
+    private static final String LINK_LOCKED_ADVICE = " No account was added. If you have the LitVM key elsewhere, unlink LitVM first.";
 
     private SameSeedChildWallets() {}
 
@@ -63,7 +68,9 @@ public final class SameSeedChildWallets {
             EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Done"));
             ECKey encryptionFullKey = keyDerivationService.getValue();
             Key key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
-            masterWallet.decrypt(key);
+            if(!unlock(masterWallet, key)) {
+                return;
+            }
             Wallet childWallet;
             try {
                 childWallet = derive(masterWallet, adder);
@@ -97,12 +104,38 @@ public final class SameSeedChildWallets {
     /** The new child, or null after telling the user why it could not be derived. */
     private static Wallet derive(Wallet masterWallet, Function<Wallet, Wallet> adder) {
         try {
-            return adder.apply(masterWallet);
+            Wallet childWallet = adder.apply(masterWallet);
+            clearLink(childWallet);
+            return childWallet;
         } catch(RuntimeException e) {
             log.error("Error adding child wallet", e);
             AppServices.showErrorDialog("Cannot add wallet", e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Decrypts the open wallet to add accounts to it. It is encrypted again with the same key afterwards, so that nothing is decrypted unless the key
+     * is the right one for all of it.
+     *
+     * @return false after clearing the key and telling the user why no account can be added
+     */
+    public static boolean unlock(Wallet masterWallet, Key key) {
+        try {
+            KeysCheck.check(masterWallet, key);
+            masterWallet.decrypt(key);
+            return true;
+        } catch(StorageException e) {
+            key.clear();
+            log.error("Error decrypting the wallet to add accounts", e);
+            AppServices.showErrorDialog(e instanceof KeysLockedException ? KeysLockedException.TITLE : "No accounts added", e.getMessage() + (e instanceof KeysLockedException ? "" : LINK_LOCKED_ADVICE));
+            return false;
+        }
+    }
+
+    /** The LitVM account belongs to the master wallet. A new account is made as a copy of that, and would hold the key a second time. */
+    public static void clearLink(Wallet childWallet) {
+        childWallet.setLitVmLink(null);
     }
 
     public static void saveChildWallets(Wallet masterWallet) {

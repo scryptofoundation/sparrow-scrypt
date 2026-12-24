@@ -919,6 +919,13 @@ public class WalletForm {
     }
 
     @Subscribe
+    public void walletLitVmChanged(WalletLitVmChangedEvent event) {
+        if(event.getWallet() == wallet) {
+            Platform.runLater(() -> EventManager.get().post(new WalletDataChangedEvent(wallet)));
+        }
+    }
+
+    @Subscribe
     public void walletTableChanged(WalletTableChangedEvent event) {
         if(event.getWallet() == wallet && event.getTableType() != null) {
             Platform.runLater(() -> EventManager.get().post(new WalletDataChangedEvent(wallet)));

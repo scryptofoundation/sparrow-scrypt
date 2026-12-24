@@ -6,7 +6,6 @@ import com.sparrowwallet.drongo.SecureString;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
 import com.sparrowwallet.drongo.crypto.ECKey;
-import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.ordinals.CollectibleTransactions;
 import com.sparrowwallet.drongo.ordinals.Inscription;
 import com.sparrowwallet.drongo.ordinals.InscriptionMint;
@@ -411,18 +410,6 @@ public final class MintFlow {
         return wallet.isMasterWallet() ? wallet : wallet.getMasterWallet();
     }
 
-    /**
-     * A copy of the wallet with its keys decrypted. Each wallet is decrypted itself: decrypting a master leaves a child
-     * that is not nested, such as the Taproot wallet, encrypted.
-     */
-    static Wallet decryptedCopy(Wallet wallet, CharSequence password) {
-        Wallet copy = wallet.copy();
-        if(copy.isEncrypted()) {
-            copy.decrypt(password);
-        }
-        return copy;
-    }
-
     static Transaction signCommit(Wallet decryptedFunding, WalletTransaction commit) throws Exception {
         PSBT psbt = commit.createPSBT();
         decryptedFunding.sign(psbt);
@@ -468,13 +455,12 @@ public final class MintFlow {
                 List<Wallet> copies = new ArrayList<>();
                 try {
                     for(Wallet wallet : file) {
-                        copies.add(decryptedCopy(wallet, password.get()));
+                        //Each wallet is decrypted itself: decrypting a master leaves a child that is not nested, such as the Taproot wallet, encrypted
+                        Wallet copy = wallet.copy();
+                        storage.decryptWallet(copy, password.get());
+                        copies.add(copy);
                     }
                     return copies;
-                } catch(KeyCrypterException e) {
-                    copies.forEach(Wallet::clearPrivate);
-                    storage.checkKeysLocked(e, password.get());
-                    throw e;
                 } catch(Exception e) {
                     copies.forEach(Wallet::clearPrivate);
                     throw e;
