@@ -208,6 +208,14 @@ public class SettingsPasswordTest {
             return childWallet;
         }
 
+        /** Locks the keys of the account in the file with another password than the one the file has. */
+        void lockAccount(int index, String otherPassword) throws Exception {
+            Wallet childWallet = masterWallet.getChildWallets().get(index - 1);
+            childWallet.decrypt(key(storage.getEncryptionKey(password)));
+            childWallet.encrypt(key(storage.getEncryptionKey(otherPassword)));
+            storage.saveWallet(childWallet);
+        }
+
         /** Applies a password change in the form, as the settings page does. */
         void changePassword(SettingsWalletForm form, String newPassword) throws Exception {
             if(password != null) {
@@ -579,6 +587,68 @@ public class SettingsPasswordTest {
         Assertions.assertThrows(KeysLockedException.class, () -> form.unlockCopy(wrongKey));
         Assertions.assertTrue(form.getWallet().isEncrypted());
         wallet.assertOpensWithPresentPassword(1);
+    }
+
+    /** The other accounts open and can be saved, and the keys of the locked one stay in the file as they are. */
+    @Test
+    public void accountLockedWithAnotherPassword() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        wallet.lockAccount(1, "old");
+        List<String> passwords = List.of("file: one", wallet.storage.getWalletFile().getName().replace(".mv.db", "") + ": one",
+                StandardAccount.ACCOUNT_1.getName() + ": old", StandardAccount.ACCOUNT_2.getName() + ": one");
+        Assertions.assertEquals(passwords, wallet.passwordsThatOpen(List.of("one", "old")));
+
+        Storage reopened = new Storage(PersistenceType.DB, wallet.storage.getWalletFile());
+        try {
+            WalletAndKey walletAndKey = reopened.loadEncryptedWallet("one");
+            Wallet master = walletAndKey.getWallet();
+            reopened.restorePublicKeysFromSeed(master, walletAndKey.getKey());
+            Assertions.assertNotNull(master.getKeystores().getFirst().getExtendedPublicKey());
+            for(WalletAndKey account : walletAndKey.getChildWallets().keySet()) {
+                Keystore keystore = account.getWallet().getKeystores().getFirst();
+                if(account.getWallet().getName().equals(StandardAccount.ACCOUNT_1.getName())) {
+                    Assertions.assertThrows(KeysLockedException.class, () -> reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey()));
+                    Assertions.assertNull(keystore.getExtendedPublicKey());
+                } else {
+                    reopened.restorePublicKeysFromSeed(account.getWallet(), account.getKey());
+                    Assertions.assertNotNull(keystore.getExtendedPublicKey());
+                }
+            }
+
+            //A save in full of the first wallet
+            SettingsWalletForm form = new SettingsWalletForm(reopened, master, null);
+            GAP_LIMIT.accept(form);
+            ECKey encryptionPubKey = reopened.getEncryptionPubKey();
+            form.lockCopy(walletAndKey.getKey(), encryptionPubKey);
+            form.setEncryptionPubKey(encryptionPubKey, false);
+            form.saveAndRefresh();
+
+            //The password is not changed while an account cannot follow
+            Assertions.assertThrows(KeysLockedException.class, () -> form.unlockCopy(walletAndKey.getKey()));
+            Assertions.assertEquals(encryptionPubKey, reopened.getEncryptionPubKey());
+        } finally {
+            reopened.closeAndWait();
+        }
+
+        Assertions.assertEquals(passwords, wallet.passwordsThatOpen(List.of("one", "old")));
+    }
+
+    /** What comes out with a wrong key would give addresses that nobody can spend from. */
+    @Test
+    public void wrongKeyThatSeemsToOpenGivesNoPublicKey() throws Exception {
+        MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
+        for(Keystore keystore : List.of(seedKeystore(""), Keystore.fromMasterPrivateExtendedKey(masterKey, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()))) {
+            OpenWallet wallet = new OpenWallet(keystore, "one", List.of());
+            Wallet opened = wallet.masterWallet.copy();
+            opened.setLitVmLink(null);
+            Keystore locked = opened.getKeystores().getFirst();
+            locked.setExtendedPublicKey(null);
+            Key wrongKey = wrongKeyThatSeemsToOpen(locked);
+
+            Assertions.assertThrows(KeysLockedException.class, () -> wallet.storage.restorePublicKeysFromSeed(opened, wrongKey));
+            Assertions.assertNull(locked.getExtendedPublicKey());
+            wallet.storage.closeAndWait();
+        }
     }
 
     //About one in 256 leaves a valid padding behind

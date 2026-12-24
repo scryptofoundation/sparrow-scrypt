@@ -3,6 +3,7 @@ package com.sparrowwallet.sparrow.io;
 import com.sparrowwallet.drongo.ExtendedKey;
 import com.sparrowwallet.drongo.KeyDerivation;
 import com.sparrowwallet.drongo.KeyPurpose;
+import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.Argon2KeyDeriver;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
@@ -117,6 +118,57 @@ public class SparrowTest {
         Wallet imported = importWallet(walletFile, "pass");
         Assertions.assertEquals(expectedXpub, imported.getKeystores().getFirst().getExtendedPublicKey());
         Assertions.assertDoesNotThrow(imported::checkWallet);
+    }
+
+    /** One account is locked with another key than the file: nothing is imported, also where the key of the file seems to open it. */
+    @Test
+    public void walletWithALockedAccountIsNotImported() throws Exception {
+        assertLockedAccountIsNotImported(false);
+        assertLockedAccountIsNotImported(true);
+    }
+
+    private void assertLockedAccountIsNotImported(boolean seemsToOpen) throws Exception {
+        Wallet wallet = createSeedWallet();
+        wallet.setName("Locked Account " + seemsToOpen);
+        Wallet account = wallet.addChildWallet(StandardAccount.ACCOUNT_1);
+        Storage storage = new Storage(PersistenceType.DB, tempDir.resolve(wallet.getName() + "." + PersistenceType.DB.getExtension()).toFile());
+        storage.setKeyDeriver(new Argon2KeyDeriver());
+        ECKey encryptionFullKey = storage.getKeyDeriver().deriveECKey("pass");
+        byte[] salt = storage.getKeyDeriver().getSalt();
+        Key key = new Key(encryptionFullKey.getPrivKeyBytes(), salt, EncryptionType.Deriver.ARGON2);
+        lockWithAnotherKey(account, key, salt, seemsToOpen);
+        wallet.encrypt(key);
+        storage.setEncryptionPubKey(ECKey.fromPublicOnly(encryptionFullKey));
+        try {
+            storage.saveWallet(wallet);
+            storage.saveWallet(account);
+        } finally {
+            storage.closeAndWait();
+        }
+
+        ImportException exception = Assertions.assertThrows(ImportException.class, () -> importWallet(storage.getWalletFile(), "pass"));
+        Assertions.assertInstanceOf(KeysLockedException.class, exception.getCause());
+    }
+
+    //A wrong key is noticed by the padding, which fits about once in 256 times
+    private static void lockWithAnotherKey(Wallet account, Key key, byte[] salt, boolean seemsToOpen) {
+        for(int i = 1; i < 20000; i++) {
+            Keystore locked = account.getKeystores().getFirst().copy();
+            locked.encrypt(new Key(Utils.hexToBytes(String.format("%064x", i)), salt, EncryptionType.Deriver.ARGON2));
+            boolean opened;
+            try {
+                locked.copy().decrypt(key);
+                opened = true;
+            } catch(RuntimeException e) {
+                opened = false;
+            }
+            if(opened == seemsToOpen) {
+                account.getKeystores().set(0, locked);
+                return;
+            }
+        }
+
+        throw new IllegalStateException("No such key found");
     }
 
     @Test
