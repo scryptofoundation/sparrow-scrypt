@@ -883,12 +883,25 @@ public class SettingsController extends WalletFormController implements Initiali
                             }
                         } else if(discoverAccounts) {
                             //Discovery can take a while, during which the open wallet stays encrypted
+                            ECKey discoveryPubKey = ECKey.fromPublicOnly(encryptionFullKey);
                             Wallet discoveryWallet = masterWallet.copy();
-                            discoveryWallet.decrypt(key);
+                            try {
+                                discoveryWallet.decrypt(key);
+                            } catch(RuntimeException e) {
+                                key.clear();
+                                throw e;
+                            }
                             ElectrumServer.AccountDiscoveryService accountDiscoveryService = new ElectrumServer.AccountDiscoveryService(discoveryWallet, standardAccounts);
                             accountDiscoveryService.setOnSucceeded(event -> {
-                                masterWallet.decrypt(key);
-                                addAndEncryptAccounts(masterWallet, accountDiscoveryService.getValue(), key);
+                                try {
+                                    if(isPasswordChangedSince(discoveryPubKey)) {
+                                        return;
+                                    }
+                                    masterWallet.decrypt(key);
+                                    addAndEncryptAccounts(masterWallet, accountDiscoveryService.getValue(), key);
+                                } finally {
+                                    key.clear();
+                                }
                                 if(accountDiscoveryService.getValue().isEmpty()) {
                                     AppServices.showAlertDialog("No Accounts Found", "No new accounts with existing transactions were found. " +
                                                     (Config.get().getServerType() == ServerType.BITCOIN_CORE ? "Note the configured server type is " + ServerType.BITCOIN_CORE.getName() + ", which does not support account discovery." : "Note only the next 10 accounts are scanned."),
@@ -927,8 +940,12 @@ public class SettingsController extends WalletFormController implements Initiali
                         EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
                     }
                 } else if(discoverAccounts) {
+                    ECKey discoveryPubKey = walletForm.getStorage().getEncryptionPubKey();
                     ElectrumServer.AccountDiscoveryService accountDiscoveryService = new ElectrumServer.AccountDiscoveryService(masterWallet, standardAccounts);
                     accountDiscoveryService.setOnSucceeded(event -> {
+                        if(isPasswordChangedSince(discoveryPubKey)) {
+                            return;
+                        }
                         addAndSaveAccounts(masterWallet, accountDiscoveryService.getValue(), null);
                         if(accountDiscoveryService.getValue().isEmpty()) {
                             AppServices.showAlertDialog("No Accounts Found", "No new accounts with existing transactions were found. " +
@@ -972,6 +989,16 @@ public class SettingsController extends WalletFormController implements Initiali
                 }
             }
         }
+    }
+
+    //Accounts found with a key the wallet file no longer has would be locked with that key, and so would the open wallet
+    private boolean isPasswordChangedSince(ECKey encryptionPubKey) {
+        if(Objects.equals(encryptionPubKey, walletForm.getStorage().getEncryptionPubKey())) {
+            return false;
+        }
+
+        AppServices.showErrorDialog("No accounts added", "The wallet password was changed while the app was looking for accounts. Please start the search again.");
+        return true;
     }
 
     private void addAndEncryptAccounts(Wallet masterWallet, List<StandardAccount> standardAccounts, Key key) {
