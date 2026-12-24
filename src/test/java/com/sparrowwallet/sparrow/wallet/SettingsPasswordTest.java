@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.wallet;
 
+import com.google.common.eventbus.Subscribe;
 import com.sparrowwallet.drongo.Coin;
 import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
@@ -11,18 +12,23 @@ import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.wallet.DeterministicSeed;
 import com.sparrowwallet.drongo.wallet.Keystore;
 import com.sparrowwallet.drongo.wallet.LitVmLink;
+import com.sparrowwallet.drongo.wallet.MasterPrivateExtendedKey;
+import com.sparrowwallet.drongo.wallet.MnemonicException;
 import com.sparrowwallet.drongo.wallet.StandardAccount;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.SparrowWallet;
+import com.sparrowwallet.sparrow.event.WalletFilePasswordChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletLabelChangedEvent;
 import com.sparrowwallet.sparrow.io.PersistenceType;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.io.WalletAndKey;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -44,7 +50,6 @@ public class SettingsPasswordTest {
     @TempDir
     private static Path tempHome;
 
-    private static final String REFUSED = "Not saved: the wallet's keys do not match its password. Close the app and open it again.";
     private static final String LITVM_KEY = String.format("%064x", 7);
     private static final Consumer<SettingsWalletForm> GAP_LIMIT = form -> form.gapLimitChanged(form.getWallet().getGapLimit() + 5);
     private static final Consumer<SettingsWalletForm> LABEL = form -> form.getWallet().getKeystores().getFirst().setLabel("Renamed");
@@ -59,21 +64,57 @@ public class SettingsPasswordTest {
         System.clearProperty(SparrowWallet.APP_HOME_PROPERTY);
     }
 
+    private final List<SettingsWalletForm> openForms = new ArrayList<>();
+    private boolean pagesAreTold = true;
+
+    @BeforeEach
+    public void setUp() {
+        EventManager.get().register(this);
+    }
+
+    @AfterEach
+    public void tearDown() {
+        EventManager.get().unregister(this);
+    }
+
+    /** What every open settings page does, see SettingsController.walletFilePasswordChanged. */
+    @Subscribe
+    public void walletFilePasswordChanged(WalletFilePasswordChangedEvent event) {
+        if(pagesAreTold) {
+            openForms.stream().filter(event::concerns).forEach(SettingsWalletForm::filePasswordChanged);
+        }
+    }
+
+    private static Keystore seedKeystore(String passphrase) {
+        try {
+            DeterministicSeed seed = new DeterministicSeed(Utils.hexToBytes(String.format("%032x", 3)), passphrase, 0);
+            return Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation());
+        } catch(MnemonicException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String secretOf(Keystore keystore) {
+        return keystore.hasSeed() ? String.join(" ", keystore.getSeed().getMnemonicCode()) : Utils.bytesToHex(keystore.getMasterPrivateExtendedKey().getSecretBytes());
+    }
+
     /** An open wallet file: a master wallet, the accounts added to it, and the password it stands under (null: none). */
-    private static class OpenWallet {
+    private class OpenWallet {
         private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db"));
         private final Wallet masterWallet = new Wallet("password");
-        private final List<SettingsWalletForm> forms = new ArrayList<>();
-        private final List<String> words;
+        private final String secret;
         private String password;
 
         OpenWallet(String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
+            this(seedKeystore(""), password, accounts);
+        }
+
+        OpenWallet(Keystore keystore, String password, List<Function<Wallet, Wallet>> accounts) throws Exception {
             masterWallet.setCoin(Coin.LITECOIN);
             masterWallet.setPolicyType(PolicyType.SINGLE_HD);
             masterWallet.setScriptType(ScriptType.P2WPKH);
-            DeterministicSeed seed = new DeterministicSeed(Utils.hexToBytes(String.format("%032x", 3)), "", 0);
-            words = List.copyOf(seed.getMnemonicCode());
-            masterWallet.getKeystores().add(Keystore.fromSeed(seed, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation()));
+            secret = secretOf(keystore);
+            masterWallet.getKeystores().add(keystore);
             masterWallet.setDefaultPolicy(Policy.getPolicy(PolicyType.SINGLE_HD, ScriptType.P2WPKH, masterWallet.getKeystores(), null));
             for(Function<Wallet, Wallet> account : accounts) {
                 account.apply(masterWallet);
@@ -81,7 +122,7 @@ public class SettingsPasswordTest {
             masterWallet.setLitVmLink(LitVmLink.fromPrivateKey(LITVM_KEY));
 
             this.password = password;
-            setPassword(masterWallet, password);
+            storage.setEncryptionPubKey(encrypt(masterWallet, password));
             storage.saveWallet(masterWallet);
             for(Wallet childWallet : masterWallet.getChildWallets()) {
                 storage.saveWallet(childWallet);
@@ -92,7 +133,7 @@ public class SettingsPasswordTest {
         SettingsWalletForm settings(int index) {
             Wallet wallet = index == 0 ? masterWallet : masterWallet.getChildWallets().get(index - 1);
             SettingsWalletForm form = new SettingsWalletForm(storage, wallet, null);
-            forms.add(form);
+            openForms.add(form);
             return form;
         }
 
@@ -100,17 +141,17 @@ public class SettingsPasswordTest {
             return new Key(fullKey.getPrivKeyBytes(), storage.getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
         }
 
-        private void setPassword(Wallet master, String newPassword) throws Exception {
+        /** Encrypts the keys which are not encrypted, and returns the key the file is then to have. */
+        private ECKey encrypt(Wallet master, String newPassword) throws Exception {
             if(newPassword == null) {
-                storage.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
-                return;
+                return Storage.NO_PASSWORD_KEY;
             }
 
             ECKey fullKey = storage.getEncryptionKey(newPassword);
             Key key = key(fullKey);
             master.encrypt(key);
             master.getChildWallets().forEach(childWallet -> childWallet.encrypt(key));
-            storage.setEncryptionPubKey(ECKey.fromPublicOnly(fullKey));
+            return ECKey.fromPublicOnly(fullKey);
         }
 
         /** Applies a password change in the form, as the settings page does. */
@@ -131,12 +172,12 @@ public class SettingsPasswordTest {
             try {
                 save(form);
             } catch(StorageException e) {
-                Assertions.assertEquals(REFUSED, e.getMessage());
+                Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, e.getMessage());
             }
         }
 
         private void save(SettingsWalletForm form) throws Exception {
-            setPassword(masterCopy(form), password);
+            form.setEncryptionPubKey(encrypt(masterCopy(form), password), false);
             form.saveAndRefresh();
 
             //The open wallets write what was posted for them
@@ -148,13 +189,13 @@ public class SettingsPasswordTest {
             awaitWritten(liveMaster);
 
             //Every open settings page takes over a changed LitVM link, see SettingsController.walletLitVmChanged
-            for(SettingsWalletForm openForm : forms) {
+            for(SettingsWalletForm openForm : openForms) {
                 masterCopy(openForm).setLitVmLink(liveMaster.getLitVmLink().copy());
             }
         }
 
         /** The label of this event is read on the thread that writes the file, after everything queued before it. */
-        private static void awaitWritten(Wallet liveMaster) throws InterruptedException {
+        private void awaitWritten(Wallet liveMaster) throws InterruptedException {
             CountDownLatch written = new CountDownLatch(1);
             EventManager.get().post(new WalletLabelChangedEvent(liveMaster) {
                 @Override
@@ -166,7 +207,7 @@ public class SettingsPasswordTest {
             Assertions.assertTrue(written.await(1, TimeUnit.MINUTES), "the wallet file was not written in time");
         }
 
-        private static Wallet masterCopy(SettingsWalletForm form) {
+        private Wallet masterCopy(SettingsWalletForm form) {
             return form.getWallet().isMasterWallet() ? form.getWallet() : form.getWallet().getMasterWallet();
         }
 
@@ -182,8 +223,13 @@ public class SettingsPasswordTest {
 
                 List<String> wrong = new ArrayList<>();
                 for(Wallet wallet : wallets) {
-                    DeterministicSeed seed = wallet.getKeystores().getFirst().getSeed();
-                    if(!opens(seed.isEncrypted(), () -> words.equals((seed.isEncrypted() ? seed.decrypt(walletAndKey.getKey()) : seed).getMnemonicCode()))) {
+                    Keystore keystore = wallet.getKeystores().getFirst();
+                    if(!opens(keystore.isEncrypted(), () -> {
+                        if(keystore.isEncrypted()) {
+                            keystore.decrypt(walletAndKey.getKey());
+                        }
+                        return secret.equals(secretOf(keystore));
+                    })) {
                         wrong.add(wallet.getName());
                     }
                 }
@@ -266,14 +312,85 @@ public class SettingsPasswordTest {
         changeInAnotherPage(null, "two", 0, 1, GAP_LIMIT, List.of(ACCOUNT_1));
     }
 
+    @Test
+    public void walletWithPassphrase() throws Exception {
+        Keystore keystore = seedKeystore("throwaway");
+        Assertions.assertTrue(keystore.getSeed().needsPassphrase());
+        openTwoPagesAndChange(new OpenWallet(keystore, "one", List.of(ACCOUNT_1)), "two", 0, 1, GAP_LIMIT, 2);
+    }
+
+    @Test
+    public void walletFromPrivateKey() throws Exception {
+        MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
+        Keystore keystore = Keystore.fromMasterPrivateExtendedKey(masterKey, PolicyType.SINGLE_HD, ScriptType.P2WPKH.getDefaultDerivation());
+        openTwoPagesAndChange(new OpenWallet(keystore, "one", List.of(ACCOUNT_1)), "two", 0, 1, GAP_LIMIT, 2);
+    }
+
+    /** One save changes the password and something that rebuilds the account, with the LitVM key standing with the master wallet. */
+    @Test
+    public void passwordAndGapLimitTogether() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        SettingsWalletForm form = wallet.settings(1);
+        GAP_LIMIT.accept(form);
+        wallet.changePassword(form, "two");
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void passwordChangedInOnePageAndThenInTheOther() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        SettingsWalletForm firstForm = wallet.settings(0);
+        SettingsWalletForm secondForm = wallet.settings(1);
+        wallet.changePassword(firstForm, "two");
+        wallet.changePassword(secondForm, "three");
+        wallet.apply(firstForm, LABEL);
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void unsavedChangesAreDropped() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        SettingsWalletForm firstForm = wallet.settings(0);
+        SettingsWalletForm secondForm = wallet.settings(1);
+        int gapLimit = secondForm.getWallet().getGapLimit();
+        GAP_LIMIT.accept(secondForm);
+        wallet.changePassword(firstForm, "two");
+        Assertions.assertEquals(gapLimit, secondForm.getWallet().getGapLimit());
+        Assertions.assertTrue(secondForm.isCopyCurrent());
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** The safety net: a page that was not told of the new password saves nothing, also after Revert. */
+    @Test
+    public void pageWithOldKeysSavesNothing() throws Exception {
+        pagesAreTold = false;
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        SettingsWalletForm firstForm = wallet.settings(0);
+        SettingsWalletForm secondForm = wallet.settings(1);
+        wallet.changePassword(firstForm, "two");
+
+        ECKey filePubKey = wallet.storage.getEncryptionPubKey();
+        GAP_LIMIT.accept(secondForm);
+        Assertions.assertFalse(secondForm.isCopyCurrent());
+        Assertions.assertThrows(StorageException.class, () -> secondForm.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, true));
+        Assertions.assertEquals(filePubKey, wallet.storage.getEncryptionPubKey());
+        Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, Assertions.assertThrows(StorageException.class, secondForm::saveAndRefresh).getMessage());
+        secondForm.revert();
+        Assertions.assertThrows(StorageException.class, secondForm::saveAndRefresh);
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
     /** Both pages are open when the password changes in the first; then something else is applied in the second. */
-    private static void changeInAnotherPage(String password, String newPassword, int first, int second, Consumer<SettingsWalletForm> change,
+    private void changeInAnotherPage(String password, String newPassword, int first, int second, Consumer<SettingsWalletForm> change,
                                             List<Function<Wallet, Wallet>> accounts) throws Exception {
-        OpenWallet wallet = new OpenWallet(password, accounts);
+        openTwoPagesAndChange(new OpenWallet(password, accounts), newPassword, first, second, change, accounts.size() + 1);
+    }
+
+    private void openTwoPagesAndChange(OpenWallet wallet, String newPassword, int first, int second, Consumer<SettingsWalletForm> change, int accounts) throws Exception {
         SettingsWalletForm firstForm = wallet.settings(first);
         SettingsWalletForm secondForm = wallet.settings(second);
         wallet.changePassword(firstForm, newPassword);
         wallet.apply(secondForm, change);
-        wallet.assertOpensWithPresentPassword(accounts.size() + 1);
+        wallet.assertOpensWithPresentPassword(accounts);
     }
 }

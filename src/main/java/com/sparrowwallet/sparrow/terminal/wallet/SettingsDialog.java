@@ -177,9 +177,22 @@ public class SettingsDialog extends WalletDialog {
         }
     }
 
+    @Subscribe
+    public void walletFilePasswordChanged(WalletFilePasswordChangedEvent event) {
+        SettingsWalletForm settingsWalletForm = (SettingsWalletForm)getWalletForm();
+        if(event.concerns(settingsWalletForm)) {
+            settingsWalletForm.filePasswordChanged();
+        }
+    }
+
     //Returns true if the wallet save was initiated, and false if it was abandoned without any change to the wallet or its storage
     private boolean saveWallet(boolean changePassword, boolean suggestChangePassword) {
-        WalletForm walletForm = getWalletForm();
+        SettingsWalletForm walletForm = (SettingsWalletForm)getWalletForm();
+        if(!walletForm.isCopyCurrent()) {
+            showErrorDialog("Error saving wallet", SettingsWalletForm.KEYS_MISMATCH);
+            return false;
+        }
+
         ECKey existingPubKey = walletForm.getStorage().getEncryptionPubKey();
 
         PasswordRequirement requirement;
@@ -212,7 +225,7 @@ public class SettingsDialog extends WalletDialog {
             Platform.runLater(() -> {
                 if(password.length() == 0 && requirement != PasswordRequirement.UPDATE_SET) {
                     try {
-                        walletForm.getStorage().setEncryptionPubKey(Storage.NO_PASSWORD_KEY, changePassword);
+                        walletForm.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, changePassword);
                         walletForm.saveAndRefresh();
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (IOException | StorageException e) {
@@ -233,6 +246,11 @@ public class SettingsDialog extends WalletDialog {
                             if(!changePassword && existingPubKey != null && !Storage.NO_PASSWORD_KEY.equals(existingPubKey) && !existingPubKey.equals(encryptionPubKey)) {
                                 AppServices.showErrorDialog("Incorrect Password", "The password was incorrect.");
                                 return;
+                            }
+
+                            //Another settings page of the file may have changed the password while the key was derived
+                            if(!Objects.equals(existingPubKey, walletForm.getStorage().getEncryptionPubKey())) {
+                                throw new StorageException(SettingsWalletForm.KEYS_MISMATCH);
                             }
 
                             key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
@@ -275,7 +293,7 @@ public class SettingsDialog extends WalletDialog {
                                 }
                             }
                             //Backups made without this password are deleted once the wallet is saved with it, as on the desktop by default
-                            walletForm.getStorage().setEncryptionPubKey(encryptionPubKey, changePassword || requirement == PasswordRequirement.UPDATE_EMPTY);
+                            walletForm.setEncryptionPubKey(encryptionPubKey, changePassword || requirement == PasswordRequirement.UPDATE_EMPTY);
                             walletForm.saveAndRefresh();
                             EventManager.get().post(new RequestOpenWalletsEvent());
                         } catch (Exception e) {

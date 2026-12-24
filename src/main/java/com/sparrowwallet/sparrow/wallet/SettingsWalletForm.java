@@ -1,5 +1,6 @@
 package com.sparrowwallet.sparrow.wallet;
 
+import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.policy.Policy;
 import com.sparrowwallet.drongo.wallet.DeterministicSeed;
 import com.sparrowwallet.drongo.wallet.Keystore;
@@ -26,13 +27,18 @@ import java.util.Objects;
  * Note it should not be registered to listen for events - this will cause double wallet updates.
  */
 public class SettingsWalletForm extends WalletForm {
+    public static final String KEYS_MISMATCH = "Not saved: the wallet's keys do not match its password. Close the app and open it again.";
+
     private Wallet walletCopy;
     private final WalletForm appWalletForm;
+    private ECKey copyPubKey;       //the key of the wallet file which the keystores in the copy are encrypted with
+    private ECKey requestedPubKey;  //the key this form has last set on the storage, until the copy is saved or dropped
 
     public SettingsWalletForm(Storage storage, Wallet currentWallet, WalletForm appWalletForm) {
         super(storage, currentWallet);
         this.walletCopy = copyWallet(currentWallet);
         this.appWalletForm = appWalletForm;
+        this.copyPubKey = storage.getEncryptionPubKey();
         disposeRefreshNodes();
     }
 
@@ -90,10 +96,49 @@ public class SettingsWalletForm extends WalletForm {
     @Override
     public void revert() {
         this.walletCopy = copyWallet(super.getWallet());
+        this.requestedPubKey = null;
+    }
+
+    /** Drops the copy for a new one, after the wallet file has been saved with another password in another settings page. */
+    public void filePasswordChanged() {
+        revert();
+        this.copyPubKey = getStorage().getEncryptionPubKey();
+    }
+
+    /** Returns false if the wallet file has another password than the keystores in the copy, which was not set by this form. */
+    public boolean isCopyCurrent() {
+        ECKey storagePubKey = getStorage().getEncryptionPubKey();
+        return Objects.equals(storagePubKey, copyPubKey) || (requestedPubKey != null && requestedPubKey.equals(storagePubKey));
+    }
+
+    /** Sets the key to save the wallet file with, once the keystores in the copy have been encrypted with it. */
+    public void setEncryptionPubKey(ECKey encryptionPubKey, boolean deleteBackups) throws StorageException {
+        checkCopyCurrent();
+        requestedPubKey = encryptionPubKey;
+        getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups);
+    }
+
+    private void checkCopyCurrent() throws StorageException {
+        if(!isCopyCurrent()) {
+            throw new StorageException(KEYS_MISMATCH);
+        }
     }
 
     @Override
     public void saveAndRefresh() throws IOException, StorageException {
+        checkCopyCurrent();
+        saveCopy();
+
+        ECKey savedPubKey = getStorage().getEncryptionPubKey();
+        boolean passwordChanged = !Objects.equals(savedPubKey, copyPubKey);
+        copyPubKey = savedPubKey;
+        requestedPubKey = null;
+        if(passwordChanged) {
+            EventManager.get().post(new WalletFilePasswordChangedEvent(getStorage(), this));
+        }
+    }
+
+    private void saveCopy() throws IOException, StorageException {
         Wallet pastWallet = wallet.copy();
 
         if(isRefreshNecessary(wallet, walletCopy)) {
@@ -138,6 +183,7 @@ public class SettingsWalletForm extends WalletForm {
 
             //A password changed along with a change needing a refresh must still reach the keystores the save above does not write
             postEncryptionChangedKeystores();
+            postEncryptionChangedLitVmLink();
         } else {
             List<Keystore> labelChangedKeystores = getLabelChangedKeystores(wallet, walletCopy);
             if(!labelChangedKeystores.isEmpty()) {
@@ -150,20 +196,24 @@ public class SettingsWalletForm extends WalletForm {
 
             List<Keystore> encryptionChangedKeystores = postEncryptionChangedKeystores();
 
-            //A password change re-encrypts a separate LitVM account's secret along with the keystores
-            Wallet masterWallet = getMasterWallet();
-            Wallet masterWalletCopy = walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
-            LitVmLink litVmLink = masterWallet.getLitVmLink();
-            LitVmLink litVmLinkCopy = masterWalletCopy.getLitVmLink();
-            if(litVmLink != null && litVmLinkCopy != null && !Objects.equals(litVmLink.getEncryptedData(), litVmLinkCopy.getEncryptedData())) {
-                masterWallet.setLitVmLink(litVmLinkCopy.copy());
-                EventManager.get().post(new WalletLitVmChangedEvent(masterWallet));
-            }
+            postEncryptionChangedLitVmLink();
 
             if(labelChangedKeystores.isEmpty() && encryptionChangedKeystores.isEmpty()) {
                 //Can only be a wallet password change on a wallet without private keys
                 EventManager.get().post(new WalletPasswordChangedEvent(wallet, pastWallet, getWalletId()));
             }
+        }
+    }
+
+    //A password change re-encrypts a separate LitVM account's secret along with the keystores
+    private void postEncryptionChangedLitVmLink() {
+        Wallet masterWallet = getMasterWallet();
+        Wallet masterWalletCopy = walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
+        LitVmLink litVmLink = masterWallet.getLitVmLink();
+        LitVmLink litVmLinkCopy = masterWalletCopy.getLitVmLink();
+        if(litVmLink != null && litVmLinkCopy != null && !Objects.equals(litVmLink.getEncryptedData(), litVmLinkCopy.getEncryptedData())) {
+            masterWallet.setLitVmLink(litVmLinkCopy.copy());
+            EventManager.get().post(new WalletLitVmChangedEvent(masterWallet));
         }
     }
 

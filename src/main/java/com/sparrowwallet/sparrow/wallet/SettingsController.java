@@ -265,17 +265,7 @@ public class SettingsController extends WalletFormController implements Initiali
         editDescriptor.prefHeightProperty().bind(scanDescriptorQR.prefHeightProperty());
         showDescriptor.prefHeightProperty().bind(scanDescriptorQR.prefHeightProperty());
 
-        revert.setOnAction(event -> {
-            keystoreTabs.getTabs().removeAll(keystoreTabs.getTabs());
-            totalKeystores.unbind();
-            totalKeystores.setValue(0);
-            walletForm.revert();
-            initialising = true;
-            reverting = true;
-            setFieldsFromWallet(walletForm.getWallet());
-            reverting = false;
-            initialising = false;
-        });
+        revert.setOnAction(event -> revertWallet(walletForm::revert));
 
         apply.setOnAction(event -> {
             revert.setDisable(true);
@@ -298,6 +288,18 @@ public class SettingsController extends WalletFormController implements Initiali
 
         setFieldsFromWallet(walletForm.getWallet());
         setInputFieldsDisabled(!walletForm.getWallet().isMasterWallet() || !walletForm.getWallet().getChildWallets().isEmpty());
+    }
+
+    private void revertWallet(Runnable renewCopy) {
+        keystoreTabs.getTabs().removeAll(keystoreTabs.getTabs());
+        totalKeystores.unbind();
+        totalKeystores.setValue(0);
+        renewCopy.run();
+        initialising = true;
+        reverting = true;
+        setFieldsFromWallet(walletForm.getWallet());
+        reverting = false;
+        initialising = false;
     }
 
     private void clearKeystoreTabs() {
@@ -1106,6 +1108,19 @@ public class SettingsController extends WalletFormController implements Initiali
     }
 
     @Subscribe
+    public void walletFilePasswordChanged(WalletFilePasswordChangedEvent event) {
+        SettingsWalletForm settingsWalletForm = (SettingsWalletForm)walletForm;
+        if(event.concerns(settingsWalletForm)) {
+            boolean unsavedChanges = !revert.isDisabled();
+            revertWallet(settingsWalletForm::filePasswordChanged);
+            if(unsavedChanges) {
+                String title = "Settings of " + walletForm.getWallet().getFullDisplayName();
+                Platform.runLater(() -> AppServices.showWarningDialog(title, "The wallet password was changed. Please enter your changes again."));
+            }
+        }
+    }
+
+    @Subscribe
     public void walletLinkChanged(WalletLinkChangedEvent event) {
         //A public/private pairing was created or removed - re-evaluate whether Enable MWEB should still be offered
         //(it must not be once this wallet already has an MWEB counterpart).
@@ -1242,6 +1257,13 @@ public class SettingsController extends WalletFormController implements Initiali
 
     //Returns true if the wallet save was initiated, and false if it was abandoned without any change to the wallet or its storage
     private boolean saveWallet(boolean changePassword, boolean suggestChangePassword, boolean deleteBackups) {
+        if(!((SettingsWalletForm)walletForm).isCopyCurrent()) {
+            AppServices.showErrorDialog("Error saving wallet", SettingsWalletForm.KEYS_MISMATCH);
+            revert.setDisable(false);
+            apply.setDisable(false);
+            return false;
+        }
+
         ECKey existingPubKey = walletForm.getStorage().getEncryptionPubKey();
 
         WalletPasswordDialog.PasswordRequirement requirement;
@@ -1300,7 +1322,7 @@ public class SettingsController extends WalletFormController implements Initiali
 
             if(password.get().length() == 0 && requirement != WalletPasswordDialog.PasswordRequirement.UPDATE_SET) {
                 try {
-                    walletForm.getStorage().setEncryptionPubKey(Storage.NO_PASSWORD_KEY, deleteBackups);
+                    ((SettingsWalletForm)walletForm).setEncryptionPubKey(Storage.NO_PASSWORD_KEY, deleteBackups);
                     walletForm.saveAndRefresh();
                     EventManager.get().post(new RequestOpenWalletsEvent());
                 } catch (IOException | StorageException e) {
@@ -1325,6 +1347,11 @@ public class SettingsController extends WalletFormController implements Initiali
                             revert.setDisable(false);
                             apply.setDisable(false);
                             return;
+                        }
+
+                        //Another settings page of the file may have changed the password while the key was derived
+                        if(!Objects.equals(existingPubKey, walletForm.getStorage().getEncryptionPubKey())) {
+                            throw new StorageException(SettingsWalletForm.KEYS_MISMATCH);
                         }
 
                         key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
@@ -1356,7 +1383,7 @@ public class SettingsController extends WalletFormController implements Initiali
                                 childWallet.encrypt(key);
                             }
                         }
-                        walletForm.getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups || dlg.isDeleteBackups());
+                        ((SettingsWalletForm)walletForm).setEncryptionPubKey(encryptionPubKey, deleteBackups || dlg.isDeleteBackups());
                         walletForm.saveAndRefresh();
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
