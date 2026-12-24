@@ -21,14 +21,18 @@ public class PasswordNotChangedException extends StorageException {
         return copyDropped;
     }
 
-    /** The words for accounts which are not in the wallet file yet, so that their keys cannot be changed there. */
-    public static String getUnsavedMessage(List<String> accountNames) {
+    /**
+     * The words for accounts which are not in the wallet file yet, so that their keys cannot be changed there.
+     *
+     * @param namesUnique whether no other account of the wallet has one of the names. Without that, nothing is said of deleting an account
+     */
+    public static String getUnsavedMessage(List<String> accountNames, boolean namesUnique) {
         if(accountNames.size() == 1) {
             return "The account " + accountNames.getFirst() + " is new and not saved yet. Nothing was changed. " +
-                    "Open its Settings and press Apply, or remove the account. Then change the password.";
+                    "Fill in its missing keys in Settings and press Apply" + (namesUnique ? ", or right-click its tab and choose Delete Account" : "") + ". Then change the password.";
         }
 
         return "The accounts " + String.join(", ", accountNames) + " are new and not saved yet. Nothing was changed. " +
-                "Open their Settings and press Apply, or remove the accounts. Then change the password.";
+                "Fill in their missing keys in Settings and press Apply" + (namesUnique ? ", or right-click their tabs and choose Delete Account" : "") + ". Then change the password.";
     }
 }

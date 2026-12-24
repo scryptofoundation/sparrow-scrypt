@@ -195,7 +195,9 @@ public class SettingsWalletForm extends WalletForm {
     private void checkAllSaved() throws StorageException {
         List<String> unsaved = getOtherWalletsWithKeys().stream().filter(other -> !getStorage().isPersisted(other)).map(Wallet::getDisplayName).toList();
         if(!unsaved.isEmpty()) {
-            throw new PasswordNotChangedException(PasswordNotChangedException.getUnsavedMessage(unsaved), false);
+            List<String> names = getMasterWallet().getAllWallets().stream().map(Wallet::getDisplayName).toList();
+            boolean namesUnique = unsaved.stream().allMatch(name -> names.stream().filter(name::equals).count() == 1);
+            throw new PasswordNotChangedException(PasswordNotChangedException.getUnsavedMessage(unsaved, namesUnique), false);
         }
     }
 

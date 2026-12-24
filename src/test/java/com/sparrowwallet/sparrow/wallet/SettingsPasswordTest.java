@@ -475,7 +475,15 @@ public class SettingsPasswordTest {
         OpenWallet wallet = new OpenWallet("one", List.of());
         SettingsWalletForm form = wallet.settings(0);
         Wallet added = wallet.addAccount(ACCOUNT_1, false);
-        Assertions.assertThrows(PasswordNotChangedException.class, () -> wallet.changePassword(form, "two"));
+        added.setLabel("Savings");
+        String start = "The account Savings is new and not saved yet. Nothing was changed. Fill in its missing keys in Settings and press Apply";
+        String end = ". Then change the password.";
+        Assertions.assertEquals(start + ", or right-click its tab and choose Delete Account" + end,
+                Assertions.assertThrows(PasswordNotChangedException.class, () -> wallet.changePassword(form, "two")).getMessage());
+
+        //Deleting is not advised where the name does not tell which account is meant
+        wallet.masterWallet.setLabel("Savings");
+        Assertions.assertEquals(start + end, Assertions.assertThrows(PasswordNotChangedException.class, () -> wallet.changePassword(form, "two")).getMessage());
 
         wallet.password = "one";
         wallet.storage.saveWallet(added);
