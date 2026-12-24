@@ -1112,11 +1112,39 @@ public class Storage {
         }
     }
 
+    /**
+     * Decrypts the wallet's keys with the password.
+     *
+     * @throws KeysLockedException where the password is the one of the wallet file, but does not open the keys
+     */
+    public void decryptWallet(Wallet wallet, CharSequence password) throws IOException, StorageException {
+        try {
+            wallet.decrypt(password);
+        } catch(KeyCrypterException e) {
+            checkKeysLocked(e, password);
+            throw e;
+        }
+    }
+
+    /** Called where the password did not open a wallet's keys, and throws an exception that says so if it is nevertheless the one of the wallet file. */
+    public void checkKeysLocked(KeyCrypterException exception, CharSequence password) throws IOException, StorageException {
+        if(encryptionPubKey != null && !NO_PASSWORD_KEY.equals(encryptionPubKey) && encryptionPubKey.equals(ECKey.fromPublicOnly(getEncryptionKey(password)))) {
+            throw new KeysLockedException(exception);
+        }
+    }
+
     public static class DecryptWalletService extends Service<Wallet> {
+        private final Storage storage;
         private final Wallet wallet;
         private final SecureString password;
 
         public DecryptWalletService(Wallet wallet, SecureString password) {
+            this(null, wallet, password);
+        }
+
+        /** @param storage the wallet's file, to tell a wrong password from one that opens the file but not the keys, or null */
+        public DecryptWalletService(Storage storage, Wallet wallet, SecureString password) {
+            this.storage = storage;
             this.wallet = wallet;
             this.password = password;
         }
@@ -1126,7 +1154,11 @@ public class Storage {
             return new Task<>() {
                 protected Wallet call() throws IOException, StorageException {
                     try {
-                        wallet.decrypt(password);
+                        if(storage == null) {
+                            wallet.decrypt(password);
+                        } else {
+                            storage.decryptWallet(wallet, password);
+                        }
                         return wallet;
                     } finally {
                         password.clear();

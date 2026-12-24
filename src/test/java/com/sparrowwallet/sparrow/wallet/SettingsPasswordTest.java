@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.Utils;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.Key;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.policy.Policy;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.protocol.ScriptType;
@@ -20,6 +21,7 @@ import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.SparrowWallet;
 import com.sparrowwallet.sparrow.event.WalletFilePasswordChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletLabelChangedEvent;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.PersistenceType;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -100,7 +103,16 @@ public class SettingsPasswordTest {
 
     /** An open wallet file: a master wallet, the accounts added to it, and the password it stands under (null: none). */
     private class OpenWallet {
-        private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db"));
+        private boolean savingFails;
+        private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db")) {
+            @Override
+            public void saveWallet(Wallet wallet) throws IOException, StorageException {
+                if(savingFails) {
+                    throw new IOException("disk full");
+                }
+                super.saveWallet(wallet);
+            }
+        };
         private final Wallet masterWallet = new Wallet("password");
         private final String secret;
         private String password;
@@ -243,6 +255,37 @@ public class SettingsPasswordTest {
             }
         }
 
+        /** Closes the file, and asserts that it and every secret in it open with one of the passwords, which need not be the same one. */
+        void assertOpensWithOneOf(List<String> passwords) throws Exception {
+            storage.closeAndWait();
+            List<String> opened = new ArrayList<>();
+            for(String filePassword : passwords) {
+                Storage reopened = new Storage(PersistenceType.DB, storage.getWalletFile());
+                try {
+                    Wallet master = reopened.loadEncryptedWallet(filePassword).getWallet();
+                    opened.add("file: " + filePassword);
+                    List<Wallet> wallets = new ArrayList<>(List.of(master));
+                    wallets.addAll(master.getChildWallets());
+                    for(Wallet wallet : wallets) {
+                        Keystore keystore = wallet.getKeystores().getFirst();
+                        opened.add(wallet.getName() + ": " + passwords.stream().filter(candidate -> opens(true, () -> {
+                            Keystore copy = keystore.copy();
+                            copy.decrypt(candidate);
+                            return secret.equals(secretOf(copy));
+                        })).findFirst().orElse(null));
+                    }
+                    break;
+                } catch(Exception e) {
+                    //not this one
+                } finally {
+                    reopened.closeAndWait();
+                }
+            }
+            System.out.println("After a failed save, opened with " + opened);
+            Assertions.assertFalse(opened.isEmpty(), "no password opens the file");
+            Assertions.assertTrue(opened.stream().noneMatch(entry -> entry.endsWith(": null")), "no password opens all of " + opened);
+        }
+
         private boolean opens(boolean encrypted, BooleanSupplier matches) {
             try {
                 return encrypted == (password != null) && matches.getAsBoolean();
@@ -378,6 +421,72 @@ public class SettingsPasswordTest {
         secondForm.revert();
         Assertions.assertThrows(StorageException.class, secondForm::saveAndRefresh);
         wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** The new password was set on the file, but nothing was written. */
+    private SettingsWalletForm failToChangePassword(OpenWallet wallet) {
+        SettingsWalletForm form = wallet.settings(1);
+        GAP_LIMIT.accept(form);
+        wallet.savingFails = true;
+        IOException failure = Assertions.assertThrows(IOException.class, () -> wallet.changePassword(form, "two"));
+        wallet.savingFails = false;
+        Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
+        return form;
+    }
+
+    @Test
+    public void failedSaveThenRevertThenApply() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        SettingsWalletForm form = failToChangePassword(wallet);
+
+        form.revert();
+        GAP_LIMIT.accept(form);
+        Assertions.assertFalse(form.isCopyCurrent());
+        ECKey pubKey = wallet.storage.getEncryptionPubKey();
+        StorageException refusal = Assertions.assertThrows(StorageException.class, () -> form.setEncryptionPubKey(pubKey, false));
+        Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, refusal.getMessage());
+        Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, form.getSaveError(refusal));
+        Assertions.assertEquals(SettingsWalletForm.KEYS_MISMATCH, Assertions.assertThrows(StorageException.class, form::saveAndRefresh).getMessage());
+
+        wallet.password = "one";
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** The wallet's history is written after the failed save. This only shows that nothing is lost: which password opens what is printed. */
+    @Test
+    public void failedSaveThenUpdate() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        failToChangePassword(wallet);
+        wallet.storage.updateWallet(wallet.masterWallet);
+        wallet.awaitWritten(wallet.masterWallet);
+        wallet.assertOpensWithOneOf(List.of("one", "two"));
+    }
+
+    @Test
+    public void failedSaveWithoutPasswordChangeKeepsItsReason() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        SettingsWalletForm form = wallet.settings(0);
+        GAP_LIMIT.accept(form);
+        wallet.savingFails = true;
+        Assertions.assertEquals("disk full", form.getSaveError(Assertions.assertThrows(IOException.class, () -> wallet.save(form))));
+        wallet.storage.closeAndWait();
+    }
+
+    @Test
+    public void passwordOpensTheFileButNotTheKeys() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        Assertions.assertThrows(KeyCrypterException.class, () -> wallet.storage.decryptWallet(wallet.masterWallet.copy(), "two"));
+
+        wallet.storage.setEncryptionPubKey(ECKey.fromPublicOnly(wallet.storage.getEncryptionKey("two")));
+        KeysLockedException locked = Assertions.assertThrows(KeysLockedException.class, () -> wallet.storage.decryptWallet(wallet.masterWallet.copy(), "two"));
+        Assertions.assertEquals("This password opens the wallet but not its keys. They may still be locked with your previous password. " +
+                "Keep this file and all backups, and change nothing in Settings.", locked.getMessage());
+        Assertions.assertThrows(KeyCrypterException.class, () -> wallet.storage.decryptWallet(wallet.masterWallet.copy(), "three"));
+
+        Wallet copy = wallet.masterWallet.copy();
+        wallet.storage.decryptWallet(copy, "one");
+        Assertions.assertEquals(wallet.secret, secretOf(copy.getKeystores().getFirst()));
+        wallet.storage.closeAndWait();
     }
 
     /** Both pages are open when the password changes in the first; then something else is applied in the second. */

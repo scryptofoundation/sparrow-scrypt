@@ -11,6 +11,7 @@ import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.InvalidPasswordException;
 import com.sparrowwallet.drongo.crypto.Key;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.wallet.KeystoreSource;
 import com.sparrowwallet.drongo.wallet.StandardAccount;
@@ -18,6 +19,7 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.*;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.terminal.SparrowTerminal;
@@ -154,6 +156,10 @@ public class SettingsDialog extends WalletDialog {
                             key = new Key(encryptionFullKey.getPrivKeyBytes(), getWalletForm().getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
                             copy.decrypt(key);
                             showSuccessDialog("Wallet Seed", copy.getKeystores().get(0).getSeed().getMnemonicString().asString());
+                        } catch(KeyCrypterException e) {
+                            //The password was verified against the wallet file before
+                            log.error("Error decrypting the wallet's keys", e);
+                            showErrorDialog(KeysLockedException.TITLE, KeysLockedException.MESSAGE);
                         } finally {
                             if(key != null) {
                                 key.clear();
@@ -230,7 +236,7 @@ public class SettingsDialog extends WalletDialog {
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (IOException | StorageException e) {
                         log.error("Error saving wallet", e);
-                        AppServices.showErrorDialog("Error saving wallet", e.getMessage());
+                        AppServices.showErrorDialog("Error saving wallet", walletForm.getSaveError(e));
                     }
                 } else {
                     Storage.KeyDerivationService keyDerivationService = new Storage.KeyDerivationService(walletForm.getStorage(), new SecureString(password));
@@ -298,7 +304,7 @@ public class SettingsDialog extends WalletDialog {
                             EventManager.get().post(new RequestOpenWalletsEvent());
                         } catch (Exception e) {
                             log.error("Error saving wallet", e);
-                            AppServices.showErrorDialog("Error saving wallet", e.getMessage());
+                            AppServices.showErrorDialog("Error saving wallet", walletForm.getSaveError(e));
                         } finally {
                             if(key != null) {
                                 key.clear();

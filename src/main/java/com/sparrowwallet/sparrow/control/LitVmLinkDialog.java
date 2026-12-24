@@ -4,12 +4,14 @@ import com.sparrowwallet.drongo.SecureString;
 import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.Key;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.evm.EvmAccount;
 import com.sparrowwallet.drongo.protocol.ScriptType;
 import com.sparrowwallet.drongo.wallet.*;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.WalletLitVmChangedEvent;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import javafx.geometry.Insets;
 import javafx.scene.control.*;
@@ -190,7 +192,8 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
                 }
             } catch(Exception e) {
                 log.error("Could not unlock the LitVM account", e);
-                AppServices.showErrorDialog("Could Not Unlock LitVM Account", e.getMessage());
+                //The password was verified against the wallet file before
+                AppServices.showErrorDialog("Could Not Unlock LitVM Account", e instanceof KeyCrypterException ? KeysLockedException.MESSAGE : e.getMessage());
                 onAbort.run();
                 return;
             } finally {

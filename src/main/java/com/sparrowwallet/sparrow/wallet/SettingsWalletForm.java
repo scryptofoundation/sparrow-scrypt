@@ -28,6 +28,8 @@ import java.util.Objects;
  */
 public class SettingsWalletForm extends WalletForm {
     public static final String KEYS_MISMATCH = "Not saved: the wallet's keys do not match its password. Close the app and open it again.";
+    public static final String SAVE_INCOMPLETE = "The change could not be saved completely. Do not change anything else. Close the app, open it again and try your old password first, " +
+            "then the new one. Keep this file and all backups.";
 
     private Wallet walletCopy;
     private final WalletForm appWalletForm;
@@ -116,6 +118,15 @@ public class SettingsWalletForm extends WalletForm {
         checkCopyCurrent();
         requestedPubKey = encryptionPubKey;
         getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups);
+    }
+
+    /** The words to report a failed save with. Where it was to change the password, it is not known how much of that has reached the file. */
+    public String getSaveError(Exception exception) {
+        if(isCopyCurrent() && requestedPubKey != null && !requestedPubKey.equals(copyPubKey)) {
+            return SAVE_INCOMPLETE;
+        }
+
+        return exception.getMessage();
     }
 
     private void checkCopyCurrent() throws StorageException {

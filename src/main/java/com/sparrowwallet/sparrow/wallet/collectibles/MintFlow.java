@@ -6,6 +6,7 @@ import com.sparrowwallet.drongo.SecureString;
 import com.sparrowwallet.drongo.address.Address;
 import com.sparrowwallet.drongo.address.InvalidAddressException;
 import com.sparrowwallet.drongo.crypto.ECKey;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.ordinals.CollectibleTransactions;
 import com.sparrowwallet.drongo.ordinals.Inscription;
 import com.sparrowwallet.drongo.ordinals.InscriptionMint;
@@ -26,6 +27,7 @@ import com.sparrowwallet.sparrow.event.StorageEvent;
 import com.sparrowwallet.sparrow.event.TimedEvent;
 import com.sparrowwallet.sparrow.event.WalletDataChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletPendingMintsChangedEvent;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.net.ElectrumServer;
 import javafx.concurrent.Task;
@@ -462,14 +464,18 @@ public final class MintFlow {
         String walletId = storage.getWalletId(master);
         Task<List<Wallet>> decrypt = new Task<>() {
             @Override
-            protected List<Wallet> call() {
+            protected List<Wallet> call() throws Exception {
                 List<Wallet> copies = new ArrayList<>();
                 try {
                     for(Wallet wallet : file) {
                         copies.add(decryptedCopy(wallet, password.get()));
                     }
                     return copies;
-                } catch(RuntimeException e) {
+                } catch(KeyCrypterException e) {
+                    copies.forEach(Wallet::clearPrivate);
+                    storage.checkKeysLocked(e, password.get());
+                    throw e;
+                } catch(Exception e) {
                     copies.forEach(Wallet::clearPrivate);
                     throw e;
                 } finally {
@@ -487,7 +493,7 @@ public final class MintFlow {
         decrypt.setOnFailed(event -> {
             EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.END, "Failed"));
             decrypted.values().forEach(Wallet::clearPrivate);
-            AppServices.showErrorDialog("Incorrect Password", decrypt.getException().getMessage());
+            AppServices.showErrorDialog(KeysLockedException.getTitle(decrypt.getException()), decrypt.getException().getMessage());
         });
         EventManager.get().post(new StorageEvent(walletId, TimedEvent.Action.START, "Decrypting wallet..."));
         Thread thread = new Thread(decrypt, "Decrypt for mint");

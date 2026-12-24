@@ -1327,7 +1327,7 @@ public class SettingsController extends WalletFormController implements Initiali
                     EventManager.get().post(new RequestOpenWalletsEvent());
                 } catch (IOException | StorageException e) {
                     log.error("Error saving wallet", e);
-                    AppServices.showErrorDialog("Error saving wallet", e.getMessage());
+                    AppServices.showErrorDialog("Error saving wallet", ((SettingsWalletForm)walletForm).getSaveError(e));
                     revert.setDisable(false);
                     apply.setDisable(false);
                 }
@@ -1388,7 +1388,7 @@ public class SettingsController extends WalletFormController implements Initiali
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
                         log.error("Error saving wallet", e);
-                        AppServices.showErrorDialog("Error saving wallet", e.getMessage());
+                        AppServices.showErrorDialog("Error saving wallet", ((SettingsWalletForm)walletForm).getSaveError(e));
                         revert.setDisable(false);
                         apply.setDisable(false);
                     } finally {
