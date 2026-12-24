@@ -271,6 +271,9 @@ public class HeadersController extends TransactionFormController implements Init
 
     private ElectrumServer.TransactionMempoolService transactionMempoolService;
 
+    //The transaction last broadcast without a clear result, which may have been sent
+    private Sha256Hash broadcastUnknownTxid;
+
     private BitcoinURI payjoinURI;
 
     private final Map<Integer, String> outputIndexLabels = new TreeMap<>();
@@ -1554,6 +1557,14 @@ public class HeadersController extends TransactionFormController implements Init
         return walletCoin == null ? com.sparrowwallet.drongo.Coin.get() : walletCoin;
     }
 
+    private boolean isSentFromMweb() {
+        return headersForm.getWallet() != null && headersForm.getWallet().getScriptType() == ScriptType.MWEB;
+    }
+
+    private void showBroadcastRefused(String reason) {
+        AppServices.showErrorDialog("Error broadcasting transaction", BroadcastMessages.refused(reason, headersForm.getTransaction().getTxId().equals(broadcastUnknownTxid)));
+    }
+
     public void broadcastTransaction(ActionEvent event) {
         broadcastButton.setDisable(true);
         com.sparrowwallet.drongo.Coin transactionCoin = getTransactionCoin();
@@ -1638,7 +1649,8 @@ public class HeadersController extends TransactionFormController implements Init
                         transactionMempoolService.cancel();
                         broadcastProgressBar.setProgress(0);
                         log.error("Timeout searching for broadcasted transaction");
-                        AppServices.showErrorDialog("Timeout searching for broadcasted transaction", "The transaction was broadcast but the server did not register it in the mempool. It is safe to try broadcasting again.");
+                        AppServices.showErrorDialog("Timeout searching for broadcasted transaction", BroadcastMessages.timeout("The transaction was broadcast but the server did not register it in the mempool.", isSentFromMweb()));
+                        broadcastUnknownTxid = headersForm.getTransaction().getTxId();
                         broadcastButton.setDisable(false);
                         broadcastButton.requestFocus();
                     }
@@ -1648,7 +1660,8 @@ public class HeadersController extends TransactionFormController implements Init
                         transactionMempoolService.cancel();
                         broadcastProgressBar.setProgress(0);
                         log.error("Timeout searching for broadcasted transaction");
-                        AppServices.showErrorDialog("Timeout searching for broadcasted transaction", "The transaction was broadcast but the server did not indicate it had entered the mempool. It is safe to try broadcasting again.");
+                        AppServices.showErrorDialog("Timeout searching for broadcasted transaction", BroadcastMessages.timeout("The transaction was broadcast but the server did not indicate it had entered the mempool.", isSentFromMweb()));
+                        broadcastUnknownTxid = headersForm.getTransaction().getTxId();
                         broadcastButton.setDisable(false);
                         broadcastButton.requestFocus();
                     }
@@ -1687,25 +1700,25 @@ public class HeadersController extends TransactionFormController implements Init
             if(failMessage.startsWith("min relay fee not met")) {
                 Double serverMinRelayFeeRate = AppServices.getServerMinimumRelayFeeRate(transactionCoin);
                 if(serverMinRelayFeeRate != null && !serverMinRelayFeeRate.equals(AppServices.getMinimumRelayFeeRate(transactionCoin))) {
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee rate for the signed transaction is below the minimum configured relay fee rate for the server of " +
+                    showBroadcastRefused("The fee rate for the signed transaction is below the minimum configured relay fee rate for the server of " +
                             format.getCurrencyFormat().format(serverMinRelayFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB.");
                 } else {
                     Double minRelayFeeRate = serverMinRelayFeeRate != null ? serverMinRelayFeeRate : AppServices.getMinimumRelayFeeRate(transactionCoin);
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee rate for the signed transaction is below the minimum " + format.getCurrencyFormat().format(minRelayFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB. " +
+                    showBroadcastRefused("The fee rate for the signed transaction is below the minimum " + format.getCurrencyFormat().format(minRelayFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB. " +
                             "This usually happens because a keystore has created a signature that is larger than necessary.\n\n" +
                             "You can solve this by recreating the transaction with a slightly increased fee rate.");
                 }
             } else if(failMessage.startsWith("dust")) {
-                AppServices.showErrorDialog("Error broadcasting transaction", "The server will not accept this transaction for broadcast due to its configured dust limit policy.");
+                showBroadcastRefused("The server will not accept this transaction for broadcast due to its configured dust limit policy.");
             } else if(failMessage.startsWith("bad-txns-inputs-missingorspent")) {
-                AppServices.showErrorDialog("Error broadcasting transaction", "The server returned an error indicating some or all of the UTXOs this transaction is spending are missing or have already been spent.");
+                AppServices.showErrorDialog("Error broadcasting transaction", BroadcastMessages.missingOrSpent());
             } else if(failMessage.contains("mempool min fee not met")) {
                 Matcher minMempoolMatcher = MIN_MEMPOOL_FEE.matcher(failMessage);
                 if(minMempoolMatcher.matches()) {
                     long requiredFee = Long.parseLong(minMempoolMatcher.group(2));
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee for the transaction was insufficient for relay by your connected server. Increase the fee to at least " + requiredFee + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + " to try again.");
+                    showBroadcastRefused("The fee for the transaction was insufficient for relay by your connected server. Increase the fee to at least " + requiredFee + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + " to try again.");
                 } else {
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee for the transaction was insufficient for relay by your connected server. Increase the fee to try again.");
+                    showBroadcastRefused("The fee for the transaction was insufficient for relay by your connected server. Increase the fee to try again.");
                 }
             } else if(failMessage.startsWith("insufficient fee, rejecting replacement")) {
                 Matcher feeMatcher = RBF_INSUFFICIENT_FEE.matcher(failMessage);
@@ -1718,15 +1731,16 @@ public class HeadersController extends TransactionFormController implements Init
                         //Reported against the fees of the replaced transactions alone, which the replacement must also exceed by its own relay cost
                         requiredFee = requiredAdditionalFee + (long)Math.ceil(getVirtualSize() * AppServices.getMinimumRelayFeeRate(transactionCoin));
                     }
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee for the replacement transaction was insufficient. Increase the fee to at least " + requiredFee + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + " to try again.");
+                    showBroadcastRefused("The fee for the replacement transaction was insufficient. Increase the fee to at least " + requiredFee + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + " to try again.");
                 } else if(feeRateMatcher.matches()) {
                     double requiredFeeRate = Double.parseDouble(feeRateMatcher.group(2)) * Transaction.SATOSHIS_PER_BITCOIN / 1000;
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee rate for the replacement transaction was insufficient. Increase the fee rate to at least " + format.getCurrencyFormat().format(requiredFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB to try again.");
+                    showBroadcastRefused("The fee rate for the replacement transaction was insufficient. Increase the fee rate to at least " + format.getCurrencyFormat().format(requiredFeeRate) + " " + com.sparrowwallet.drongo.BitcoinUnit.SATOSHIS.getLabel() + "/vB to try again.");
                 } else {
-                    AppServices.showErrorDialog("Error broadcasting transaction", "The fee for the replacement transaction was insufficient. Increase the fee to try again.");
+                    showBroadcastRefused("The fee for the replacement transaction was insufficient. Increase the fee to try again.");
                 }
             } else {
-                AppServices.showErrorDialog("Error broadcasting transaction", "The server returned an error when broadcasting the transaction. The server response is contained in the log (See Help > Show Log File).");
+                broadcastUnknownTxid = headersForm.getTransaction().getTxId();
+                AppServices.showErrorDialog(BroadcastMessages.UNKNOWN_TITLE, BroadcastMessages.unknown(isSentFromMweb()));
             }
             broadcastButton.setDisable(false);
             broadcastButton.requestFocus();
