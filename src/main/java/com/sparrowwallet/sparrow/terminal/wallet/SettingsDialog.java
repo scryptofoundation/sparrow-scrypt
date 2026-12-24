@@ -30,7 +30,6 @@ import javafx.application.Platform;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.util.*;
 
 import static com.sparrowwallet.sparrow.AppServices.showErrorDialog;
@@ -234,7 +233,7 @@ public class SettingsDialog extends WalletDialog {
                         walletForm.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, changePassword);
                         walletForm.saveAndRefresh();
                         EventManager.get().post(new RequestOpenWalletsEvent());
-                    } catch (IOException | StorageException e) {
+                    } catch (Exception e) {
                         log.error("Error saving wallet", e);
                         AppServices.showErrorDialog("Error saving wallet", walletForm.getSaveError(e));
                     }

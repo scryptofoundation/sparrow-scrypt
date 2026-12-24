@@ -138,7 +138,13 @@ public class SettingsWalletForm extends WalletForm {
     @Override
     public void saveAndRefresh() throws IOException, StorageException {
         checkCopyCurrent();
-        saveCopy();
+        try {
+            saveCopy();
+        } catch(Throwable e) {
+            //The key stays as set: the copy is encrypted with it, and may already have taken the place of the open wallet
+            getStorage().keepBackups();
+            throw e;
+        }
 
         ECKey savedPubKey = getStorage().getEncryptionPubKey();
         boolean passwordChanged = !Objects.equals(savedPubKey, copyPubKey);

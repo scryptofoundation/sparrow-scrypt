@@ -1325,7 +1325,7 @@ public class SettingsController extends WalletFormController implements Initiali
                     ((SettingsWalletForm)walletForm).setEncryptionPubKey(Storage.NO_PASSWORD_KEY, deleteBackups);
                     walletForm.saveAndRefresh();
                     EventManager.get().post(new RequestOpenWalletsEvent());
-                } catch (IOException | StorageException e) {
+                } catch (Exception e) {
                     log.error("Error saving wallet", e);
                     AppServices.showErrorDialog("Error saving wallet", ((SettingsWalletForm)walletForm).getSaveError(e));
                     revert.setDisable(false);

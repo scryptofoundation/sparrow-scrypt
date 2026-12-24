@@ -581,6 +581,14 @@ public class Storage {
     }
 
     /**
+     * Drops a request to delete the backups which has not been carried out, as they may be the only complete copy of the wallet after a failed save.
+     * Setting the same key again without deleting backups does not drop it.
+     */
+    public void keepBackups() {
+        deleteBackupsKey.set(null);
+    }
+
+    /**
      * Called once the wallet file has been written with the given encryption key, which a write that started before the key was last set may not be.
      */
     public void encryptionKeySaved(ECKey savedKey) {
