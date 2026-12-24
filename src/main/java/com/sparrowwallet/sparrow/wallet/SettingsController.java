@@ -1255,6 +1255,20 @@ public class SettingsController extends WalletFormController implements Initiali
         return optResponse.isPresent() && optResponse.get() == ButtonType.OK;
     }
 
+    private void showSaveError(Exception exception) {
+        log.error("Error saving wallet", exception);
+        SettingsWalletForm settingsWalletForm = (SettingsWalletForm)walletForm;
+        String message = settingsWalletForm.getSaveError(exception);
+        boolean copyDropped = SettingsWalletForm.isCopyDropped(exception);
+        if(copyDropped) {
+            //The fields are to show the new copy
+            revertWallet(settingsWalletForm::revert);
+        }
+        revert.setDisable(copyDropped);
+        apply.setDisable(copyDropped);
+        AppServices.showErrorDialog(SettingsWalletForm.getSaveErrorTitle(exception), message);
+    }
+
     //Returns true if the wallet save was initiated, and false if it was abandoned without any change to the wallet or its storage
     private boolean saveWallet(boolean changePassword, boolean suggestChangePassword, boolean deleteBackups) {
         if(!((SettingsWalletForm)walletForm).isCopyCurrent()) {
@@ -1331,10 +1345,7 @@ public class SettingsController extends WalletFormController implements Initiali
                     walletForm.saveAndRefresh();
                     EventManager.get().post(new RequestOpenWalletsEvent());
                 } catch (Exception e) {
-                    log.error("Error saving wallet", e);
-                    AppServices.showErrorDialog("Error saving wallet", ((SettingsWalletForm)walletForm).getSaveError(e));
-                    revert.setDisable(false);
-                    apply.setDisable(false);
+                    showSaveError(e);
                 }
             } else {
                 Storage.KeyDerivationService keyDerivationService = new Storage.KeyDerivationService(walletForm.getStorage(), password.get());
@@ -1361,41 +1372,22 @@ public class SettingsController extends WalletFormController implements Initiali
 
                         key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
 
-                        Wallet masterWallet = walletForm.getWallet().isMasterWallet() ? walletForm.getWallet() : walletForm.getWallet().getMasterWallet();
                         if(dlg.isChangePassword()) {
-                            masterWallet.decrypt(key);
-                            for(Wallet childWallet : masterWallet.getChildWallets()) {
-                                if(!childWallet.isNested()) {
-                                    childWallet.decrypt(key);
-                                }
-                            }
+                            ((SettingsWalletForm)walletForm).unlockCopy(key);
 
                             //If a new password is not provided, re-encrypt with the existing key rather than leaving the wallet decrypted for the session
                             if(!saveWallet(true, false, dlg.isDeleteBackups())) {
-                                masterWallet.encrypt(key);
-                                for(Wallet childWallet : masterWallet.getChildWallets()) {
-                                    if(!childWallet.isNested()) {
-                                        childWallet.encrypt(key);
-                                    }
-                                }
+                                ((SettingsWalletForm)walletForm).lockCopy(key, encryptionPubKey);
                             }
                             return;
                         }
 
-                        masterWallet.encrypt(key);
-                        for(Wallet childWallet : masterWallet.getChildWallets()) {
-                            if(!childWallet.isNested()) {
-                                childWallet.encrypt(key);
-                            }
-                        }
+                        ((SettingsWalletForm)walletForm).lockCopy(key, encryptionPubKey);
                         ((SettingsWalletForm)walletForm).setEncryptionPubKey(encryptionPubKey, deleteBackups || dlg.isDeleteBackups());
                         walletForm.saveAndRefresh();
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
-                        log.error("Error saving wallet", e);
-                        AppServices.showErrorDialog("Error saving wallet", ((SettingsWalletForm)walletForm).getSaveError(e));
-                        revert.setDisable(false);
-                        apply.setDisable(false);
+                        showSaveError(e);
                     } finally {
                         if(key != null) {
                             key.clear();

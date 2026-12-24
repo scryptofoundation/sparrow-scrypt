@@ -240,7 +240,7 @@ public class SettingsDialog extends WalletDialog {
                         EventManager.get().post(new RequestOpenWalletsEvent());
                     } catch (Exception e) {
                         log.error("Error saving wallet", e);
-                        AppServices.showErrorDialog("Error saving wallet", walletForm.getSaveError(e));
+                        AppServices.showErrorDialog(SettingsWalletForm.getSaveErrorTitle(e), walletForm.getSaveError(e));
                     }
                 } else {
                     Storage.KeyDerivationService keyDerivationService = new Storage.KeyDerivationService(walletForm.getStorage(), new SecureString(password));
@@ -265,14 +265,8 @@ public class SettingsDialog extends WalletDialog {
 
                             key = new Key(encryptionFullKey.getPrivKeyBytes(), walletForm.getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
 
-                            Wallet masterWallet = walletForm.getWallet().isMasterWallet() ? walletForm.getWallet() : walletForm.getWallet().getMasterWallet();
                             if(suggestChangePassword && requirement == PasswordRequirement.UPDATE_SET) {
-                                masterWallet.decrypt(key);
-                                for(Wallet childWallet : masterWallet.getChildWallets()) {
-                                    if(!childWallet.isNested()) {
-                                        childWallet.decrypt(key);
-                                    }
-                                }
+                                walletForm.unlockCopy(key);
 
                                 //The next dialog is shown on the gui thread, so hand the existing key over to re-encrypt with rather than clearing it here
                                 Key existingKey = key;
@@ -281,34 +275,29 @@ public class SettingsDialog extends WalletDialog {
                                     boolean saving = !SparrowTerminal.get().isLocked(walletForm.getStorage()) && saveWallet(true, false);
                                     Platform.runLater(() -> {
                                         //If a new password is not provided, re-encrypt with the existing key rather than leaving the wallet decrypted for the session
-                                        if(!saving) {
-                                            masterWallet.encrypt(existingKey);
-                                            for(Wallet childWallet : masterWallet.getChildWallets()) {
-                                                if(!childWallet.isNested()) {
-                                                    childWallet.encrypt(existingKey);
-                                                }
+                                        try {
+                                            if(!saving) {
+                                                walletForm.lockCopy(existingKey, encryptionPubKey);
                                             }
+                                        } catch(StorageException e) {
+                                            log.error("Error encrypting the wallet settings", e);
+                                            AppServices.showErrorDialog(SettingsWalletForm.getSaveErrorTitle(e), e.getMessage());
+                                        } finally {
+                                            existingKey.clear();
                                         }
-
-                                        existingKey.clear();
                                     });
                                 });
                                 return;
                             }
 
-                            masterWallet.encrypt(key);
-                            for(Wallet childWallet : masterWallet.getChildWallets()) {
-                                if(!childWallet.isNested()) {
-                                    childWallet.encrypt(key);
-                                }
-                            }
+                            walletForm.lockCopy(key, encryptionPubKey);
                             //Backups made without this password are deleted once the wallet is saved with it, as on the desktop by default
                             walletForm.setEncryptionPubKey(encryptionPubKey, changePassword || requirement == PasswordRequirement.UPDATE_EMPTY);
                             walletForm.saveAndRefresh();
                             EventManager.get().post(new RequestOpenWalletsEvent());
                         } catch (Exception e) {
                             log.error("Error saving wallet", e);
-                            AppServices.showErrorDialog("Error saving wallet", walletForm.getSaveError(e));
+                            AppServices.showErrorDialog(SettingsWalletForm.getSaveErrorTitle(e), walletForm.getSaveError(e));
                         } finally {
                             if(key != null) {
                                 key.clear();

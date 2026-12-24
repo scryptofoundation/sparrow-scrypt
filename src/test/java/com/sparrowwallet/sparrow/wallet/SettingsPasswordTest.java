@@ -206,10 +206,7 @@ public class SettingsPasswordTest {
         /** Applies a password change in the form, as the settings page does. */
         void changePassword(SettingsWalletForm form, String newPassword) throws Exception {
             if(password != null) {
-                Key key = key(storage.getEncryptionKey(password));
-                Wallet masterCopy = masterCopy(form);
-                masterCopy.decrypt(key);
-                masterCopy.getChildWallets().forEach(childWallet -> childWallet.decrypt(key));
+                form.unlockCopy(key(storage.getEncryptionKey(password)));
             }
             password = newPassword;
             save(form);
@@ -226,7 +223,13 @@ public class SettingsPasswordTest {
         }
 
         private void save(SettingsWalletForm form) throws Exception {
-            form.setEncryptionPubKey(encrypt(masterCopy(form), password), deleteBackups);
+            ECKey encryptionPubKey = Storage.NO_PASSWORD_KEY;
+            if(password != null) {
+                ECKey fullKey = storage.getEncryptionKey(password);
+                encryptionPubKey = ECKey.fromPublicOnly(fullKey);
+                form.lockCopy(key(fullKey), encryptionPubKey);
+            }
+            form.setEncryptionPubKey(encryptionPubKey, deleteBackups);
             form.saveAndRefresh();
 
             //The open wallets write what was posted for them
@@ -472,10 +475,35 @@ public class SettingsPasswordTest {
         OpenWallet wallet = new OpenWallet("one", List.of());
         SettingsWalletForm form = wallet.settings(0);
         Wallet added = wallet.addAccount(ACCOUNT_1, false);
-        Assertions.assertThrows(StorageException.class, () -> wallet.changePassword(form, "two"));
+        Assertions.assertThrows(PasswordNotChangedException.class, () -> wallet.changePassword(form, "two"));
 
         wallet.password = "one";
         wallet.storage.saveWallet(added);
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** The present password was entered, and the account is saved before the new one is. The page is told of it. */
+    @Test
+    public void accountAddedWhileTheNewPasswordIsEntered() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        SettingsWalletForm form = wallet.settings(0);
+        form.unlockCopy(wallet.key(wallet.storage.getEncryptionKey("one")));
+        form.childWalletSaved(wallet.addAccount(ACCOUNT_1, true));
+
+        ECKey newKey = wallet.storage.getEncryptionKey("two");
+        Assertions.assertThrows(PasswordNotChangedException.class, () -> form.lockCopy(wallet.key(newKey), ECKey.fromPublicOnly(newKey)));
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    /** As above, where the password is to be taken away, and the page is not told. */
+    @Test
+    public void accountAddedWhileThePasswordIsTakenAway() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        SettingsWalletForm form = wallet.settings(0);
+        form.unlockCopy(wallet.key(wallet.storage.getEncryptionKey("one")));
+        wallet.addAccount(ACCOUNT_1, true);
+
+        Assertions.assertThrows(PasswordNotChangedException.class, () -> form.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, false));
         wallet.assertOpensWithPresentPassword(2);
     }
 

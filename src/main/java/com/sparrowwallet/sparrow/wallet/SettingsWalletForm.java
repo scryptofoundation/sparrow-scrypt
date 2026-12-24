@@ -1,6 +1,8 @@
 package com.sparrowwallet.sparrow.wallet;
 
 import com.sparrowwallet.drongo.crypto.ECKey;
+import com.sparrowwallet.drongo.crypto.Key;
+import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.policy.Policy;
 import com.sparrowwallet.drongo.wallet.DeterministicSeed;
 import com.sparrowwallet.drongo.wallet.Keystore;
@@ -13,6 +15,7 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.*;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import javafx.beans.property.BooleanProperty;
@@ -35,6 +38,7 @@ public class SettingsWalletForm extends WalletForm {
     private final WalletForm appWalletForm;
     private ECKey copyPubKey;       //the key of the wallet file which the keystores in the copy are encrypted with
     private ECKey requestedPubKey;  //the key this form has last set on the storage, until the copy is saved or dropped
+    private boolean copyUnlocked;   //whether the keystores in the copy were decrypted to be encrypted with another key
 
     public SettingsWalletForm(Storage storage, Wallet currentWallet, WalletForm appWalletForm) {
         super(storage, currentWallet);
@@ -99,6 +103,7 @@ public class SettingsWalletForm extends WalletForm {
     public void revert() {
         this.walletCopy = copyWallet(super.getWallet());
         this.requestedPubKey = null;
+        this.copyUnlocked = false;
     }
 
     /** Drops the copy for a new one, after the wallet file has been saved with another password in another settings page. */
@@ -113,11 +118,148 @@ public class SettingsWalletForm extends WalletForm {
         return Objects.equals(storagePubKey, copyPubKey) || (requestedPubKey != null && requestedPubKey.equals(storagePubKey));
     }
 
+    /**
+     * Decrypts the copy with the present key, to be encrypted with another one, or to be saved without. The other wallets of the file are taken as
+     * they are now: other pages may have changed them since the copy was made.
+     *
+     * @throws PasswordNotChangedException where the password cannot be changed now
+     * @throws KeysLockedException where the key is not the one of every keystore
+     */
+    public void unlockCopy(Key key) throws StorageException {
+        checkCopyCurrent();
+        renewOtherWallets();
+        checkAllSaved();
+        try {
+            for(Wallet copy : getCopiesToEncrypt()) {
+                copy.decrypt(key);
+            }
+        } catch(KeyCrypterException e) {
+            revert();
+            throw new KeysLockedException(e);
+        }
+        copyUnlocked = true;
+    }
+
+    /**
+     * Encrypts the copy with the key to save it with, or with the present key where a password change is abandoned.
+     *
+     * @throws PasswordNotChangedException where the password cannot be changed now
+     */
+    public void lockCopy(Key key, ECKey encryptionPubKey) throws StorageException {
+        checkCopyCurrent();
+        ECKey storagePubKey = getStorage().getEncryptionPubKey();
+        if(encryptionPubKey.equals(storagePubKey)) {
+            renewOtherWallets();
+        } else if(storagePubKey != null) {
+            if(!copyUnlocked) {
+                renewOtherWallets();
+                checkAllSaved();
+            }
+            checkAllUnlocked();
+        }
+
+        getCopiesToEncrypt().forEach(copy -> copy.encrypt(key));
+        copyUnlocked = false;
+    }
+
+    /** Takes a new copy of every wallet of the file except the one that is edited here. */
+    private void renewOtherWallets() {
+        if(requestedPubKey != null && !requestedPubKey.equals(copyPubKey)) {
+            //After a password change that failed to save only the copy is encrypted with the key of the storage, and the open wallets may not be
+            return;
+        }
+
+        Wallet masterWallet = getMasterWallet();
+        Wallet masterWalletCopy = masterWallet.copy();
+        if(walletCopy.isMasterWallet()) {
+            walletCopy.setChildWallets(new ArrayList<>(masterWalletCopy.getChildWallets()));
+            walletCopy.getChildWallets().forEach(childWalletCopy -> childWalletCopy.setMasterWallet(walletCopy));
+            walletCopy.setLitVmLink(masterWalletCopy.getLitVmLink());
+        } else {
+            int index = masterWallet.getChildWallets().indexOf(wallet);
+            if(index < 0) {
+                masterWalletCopy.getChildWallets().add(walletCopy);
+            } else {
+                masterWalletCopy.getChildWallets().set(index, walletCopy);
+            }
+            walletCopy.setMasterWallet(masterWalletCopy);
+        }
+    }
+
+    /** The other open wallets of the file which have keys to encrypt. */
+    private List<Wallet> getOtherWalletsWithKeys() {
+        return getMasterWallet().getAllWallets().stream().filter(other -> other != wallet && other.containsMasterPrivateKeys()).toList();
+    }
+
+    //The keys of an account which is not in the file yet are not changed there, and it would later be saved with those it has now
+    private void checkAllSaved() throws StorageException {
+        List<String> unsaved = getOtherWalletsWithKeys().stream().filter(other -> !getStorage().isPersisted(other)).map(Wallet::getDisplayName).toList();
+        if(!unsaved.isEmpty()) {
+            throw new PasswordNotChangedException(PasswordNotChangedException.getUnsavedMessage(unsaved), false);
+        }
+    }
+
+    //A keystore that is encrypted already is not encrypted again, and one that the copy does not have is not changed in the file
+    private void checkAllUnlocked() throws StorageException {
+        Wallet masterWalletCopy = walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet();
+        boolean encrypted = getCopiesToEncrypt().stream().anyMatch(Wallet::isEncrypted);
+        if(encrypted && !copyUnlocked) {
+            //A file without a password has keys which are locked with another one
+            revert();
+            throw new KeysLockedException(null);
+        }
+
+        boolean sameKeys = getOtherWalletsWithKeys().stream()
+                .allMatch(other -> hasSameKeys(other, other.isMasterWallet() ? masterWalletCopy : masterWalletCopy.getChildWallet(other.getName())));
+        if(encrypted || !sameKeys) {
+            revert();
+            throw new PasswordNotChangedException(PasswordNotChangedException.ACCOUNTS_CHANGED, true);
+        }
+    }
+
+    private static boolean hasSameKeys(Wallet original, Wallet copy) {
+        if(copy == null || original.getKeystores().size() != copy.getKeystores().size()) {
+            return false;
+        }
+
+        for(int i = 0; i < original.getKeystores().size(); i++) {
+            Keystore originalKeystore = original.getKeystores().get(i);
+            Keystore copyKeystore = copy.getKeystores().get(i);
+            if(originalKeystore.hasSeed() != copyKeystore.hasSeed() || originalKeystore.hasMasterPrivateExtendedKey() != copyKeystore.hasMasterPrivateExtendedKey()
+                    || !Objects.equals(originalKeystore.getExtendedPublicKey(), copyKeystore.getExtendedPublicKey())) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    //A wallet encrypts and decrypts its nested wallets along with itself
+    private List<Wallet> getCopiesToEncrypt() {
+        return (walletCopy.isMasterWallet() ? walletCopy : walletCopy.getMasterWallet()).getAllWallets();
+    }
+
     /** Sets the key to save the wallet file with, once the keystores in the copy have been encrypted with it. */
     public void setEncryptionPubKey(ECKey encryptionPubKey, boolean deleteBackups) throws StorageException {
         checkCopyCurrent();
+        if(copyUnlocked) {
+            //The password is taken away
+            checkAllUnlocked();
+            copyUnlocked = false;
+        }
         requestedPubKey = encryptionPubKey;
         getStorage().setEncryptionPubKey(encryptionPubKey, deleteBackups);
+    }
+
+    /** The title to report a failed save with. */
+    public static String getSaveErrorTitle(Exception exception) {
+        return exception instanceof PasswordNotChangedException ? PasswordNotChangedException.TITLE :
+                (exception instanceof KeysLockedException ? KeysLockedException.TITLE : "Error saving wallet");
+    }
+
+    /** Whether the changes made in the copy are gone with a failed save. */
+    public static boolean isCopyDropped(Exception exception) {
+        return exception instanceof KeysLockedException || (exception instanceof PasswordNotChangedException notChanged && notChanged.isCopyDropped());
     }
 
     /** The words to report a failed save with. Where it was to change the password, it is not known how much of that has reached the file. */
