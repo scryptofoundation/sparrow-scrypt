@@ -132,6 +132,17 @@ public class SettingsPasswordTest {
         private boolean deleteBackups;
         private Wallet failingUpdate;       //the writes of this wallet fail, which the app only logs
         private final Storage storage = new Storage(PersistenceType.DB, new File(tempHome.toFile(), "password-" + System.nanoTime() + ".mv.db")) {
+            private boolean closed;
+
+            /** A storage can be closed only once, and what reads the file closes it first. */
+            @Override
+            public void closeAndWait() {
+                if(!closed) {
+                    closed = true;
+                    super.closeAndWait();
+                }
+            }
+
             @Override
             public void saveWallet(Wallet wallet) throws IOException, StorageException {
                 if(savingFails) {
