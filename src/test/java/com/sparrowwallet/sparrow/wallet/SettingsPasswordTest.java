@@ -284,8 +284,8 @@ public class SettingsPasswordTest {
             return backup;
         }
 
-        /** Closes the file, and asserts that it and every secret in it open with one of the passwords, which need not be the same one. */
-        void assertOpensWithOneOf(List<String> passwords) throws Exception {
+        /** Closes the file, and returns which of the passwords opens it, and then the seed of each wallet in it: "name: password", or null for none. */
+        List<String> passwordsThatOpen(List<String> passwords) throws Exception {
             storage.closeAndWait();
             List<String> opened = new ArrayList<>();
             for(String filePassword : passwords) {
@@ -310,9 +310,7 @@ public class SettingsPasswordTest {
                     reopened.closeAndWait();
                 }
             }
-            System.out.println("After a failed save, opened with " + opened);
-            Assertions.assertFalse(opened.isEmpty(), "no password opens the file");
-            Assertions.assertTrue(opened.stream().noneMatch(entry -> entry.endsWith(": null")), "no password opens all of " + opened);
+            return opened;
         }
 
         private boolean opens(boolean encrypted, BooleanSupplier matches) {
@@ -481,14 +479,17 @@ public class SettingsPasswordTest {
         wallet.assertOpensWithPresentPassword(2);
     }
 
-    /** The wallet's history is written after the failed save. This only shows that nothing is lost: which password opens what is printed. */
+    /** The wallet's history is written after the failed save. The file and the seeds each still open with one of the two passwords, but not with the same one. */
     @Test
     public void failedSaveThenUpdate() throws Exception {
         OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
         failToChangePassword(wallet);
         wallet.storage.updateWallet(wallet.masterWallet);
         wallet.awaitWritten(wallet.masterWallet);
-        wallet.assertOpensWithOneOf(List.of("one", "two"));
+
+        List<String> opened = wallet.passwordsThatOpen(List.of("one", "two"));
+        Assertions.assertEquals(List.of("two", "one", "one"), opened.stream().map(entry -> entry.substring(entry.lastIndexOf(' ') + 1)).toList(),
+                "after a failed save, opened with " + opened);
     }
 
     @Test
