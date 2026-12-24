@@ -1,6 +1,7 @@
 package com.sparrowwallet.sparrow.io;
 
 import com.sparrowwallet.drongo.IOUtils;
+import com.sparrowwallet.drongo.crypto.Key;
 import com.sparrowwallet.drongo.wallet.MnemonicException;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.drongo.wallet.WalletModel;
@@ -115,9 +116,9 @@ public class Sparrow implements WalletImport, WalletExport {
             } else {
                 WalletAndKey walletAndKey = storage.loadEncryptedWallet(password);
                 wallet = walletAndKey.getWallet();
-                KeysCheck.decrypt(wallet, walletAndKey.getKey());
+                decryptImported(wallet, walletAndKey.getKey());
                 for(Map.Entry<WalletAndKey, Storage> entry : walletAndKey.getChildWallets().entrySet()) {
-                    KeysCheck.decrypt(entry.getKey().getWallet(), entry.getKey().getKey());
+                    decryptImported(entry.getKey().getWallet(), entry.getKey().getKey());
                 }
             }
 
@@ -144,6 +145,14 @@ public class Sparrow implements WalletImport, WalletExport {
             }
 
             deleteTempDirectory(tempDir);
+        }
+    }
+
+    private static void decryptImported(Wallet wallet, Key key) throws KeysLockedException {
+        try {
+            KeysCheck.decrypt(wallet, key);
+        } catch(KeysLockedException e) {
+            throw new KeysLockedException(KeysLockedException.getNotImportedMessage(wallet), e.getCause());
         }
     }
 

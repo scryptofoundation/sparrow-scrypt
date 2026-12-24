@@ -17,6 +17,17 @@ public class KeysLockedException extends StorageException {
         super(MESSAGE, cause);
     }
 
+    public KeysLockedException(String message, Throwable cause) {
+        super(message, cause);
+    }
+
+    /** The words where a wallet file is not imported, as the keys of this wallet in it are locked. */
+    public static String getNotImportedMessage(Wallet wallet) {
+        boolean only = wallet.isMasterWallet() && wallet.getChildWallets().stream().allMatch(Wallet::isNested);
+        return "The password is right for this file, but not for " + (only ? "all of its keys" : "the keys of " + wallet.getDisplayName()) + ". Some may still be locked with an earlier password. " +
+                "Nothing was imported and the file was not changed. Keep this file and every password you have used for it.";
+    }
+
     /** The words where a wallet file is not opened, as the keys of its first wallet are locked. */
     public static String getNotOpenedMessage(String fileName, Wallet masterWallet) {
         String name = masterWallet.getChildWallets().stream().allMatch(Wallet::isNested) ? fileName : masterWallet.getDisplayName();

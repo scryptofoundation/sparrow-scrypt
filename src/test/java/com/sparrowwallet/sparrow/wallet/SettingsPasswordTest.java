@@ -653,7 +653,7 @@ public class SettingsPasswordTest {
         wallet.storage.closeAndWait();
     }
 
-    /** What comes out with a wrong key would give addresses that nobody can spend from. */
+    /** What comes out with a wrong key is not the wallet's own: its seed words would not restore the addresses. */
     @Test
     public void wrongKeyThatSeemsToOpenGivesNoPublicKey() throws Exception {
         MasterPrivateExtendedKey masterKey = new MasterPrivateExtendedKey(Utils.hexToBytes(String.format("%064x", 5)), Utils.hexToBytes(String.format("%064x", 6)));
