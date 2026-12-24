@@ -4,7 +4,8 @@ package com.sparrowwallet.sparrow.io;
 public class KeysLockedException extends StorageException {
     public static final String TITLE = "Keys Locked";
     public static final String MESSAGE = "This password opens the wallet but not its keys. They may still be locked with your previous password. " +
-            "Keep this file and all backups, and change nothing in Settings.";
+            "Keep this file and all backups, and change nothing in Settings. " +
+            "Until this is solved, do not receive more coins with this wallet: you may not be able to send them.";
 
     public KeysLockedException(Throwable cause) {
         super(MESSAGE, cause);

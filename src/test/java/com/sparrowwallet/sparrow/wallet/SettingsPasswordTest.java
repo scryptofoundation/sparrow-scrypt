@@ -561,7 +561,8 @@ public class SettingsPasswordTest {
         wallet.storage.setEncryptionPubKey(ECKey.fromPublicOnly(wallet.storage.getEncryptionKey("two")));
         KeysLockedException locked = Assertions.assertThrows(KeysLockedException.class, () -> wallet.storage.decryptWallet(wallet.masterWallet.copy(), "two"));
         Assertions.assertEquals("This password opens the wallet but not its keys. They may still be locked with your previous password. " +
-                "Keep this file and all backups, and change nothing in Settings.", locked.getMessage());
+                "Keep this file and all backups, and change nothing in Settings. " +
+                "Until this is solved, do not receive more coins with this wallet: you may not be able to send them.", locked.getMessage());
         Assertions.assertThrows(KeyCrypterException.class, () -> wallet.storage.decryptWallet(wallet.masterWallet.copy(), "three"));
 
         Wallet copy = wallet.masterWallet.copy();
