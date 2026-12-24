@@ -230,6 +230,11 @@ public class SettingsDialog extends WalletDialog {
             Platform.runLater(() -> {
                 if(password.length() == 0 && requirement != PasswordRequirement.UPDATE_SET) {
                     try {
+                        //Another settings page of the file may have changed the password while the dialog was open
+                        if(!Objects.equals(existingPubKey, walletForm.getStorage().getEncryptionPubKey())) {
+                            throw new StorageException(SettingsWalletForm.KEYS_MISMATCH);
+                        }
+
                         walletForm.setEncryptionPubKey(Storage.NO_PASSWORD_KEY, changePassword);
                         walletForm.saveAndRefresh();
                         EventManager.get().post(new RequestOpenWalletsEvent());

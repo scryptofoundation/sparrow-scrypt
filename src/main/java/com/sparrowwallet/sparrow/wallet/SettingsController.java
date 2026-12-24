@@ -1322,6 +1322,11 @@ public class SettingsController extends WalletFormController implements Initiali
 
             if(password.get().length() == 0 && requirement != WalletPasswordDialog.PasswordRequirement.UPDATE_SET) {
                 try {
+                    //Another settings page of the file may have changed the password while the dialog was open
+                    if(!Objects.equals(existingPubKey, walletForm.getStorage().getEncryptionPubKey())) {
+                        throw new StorageException(SettingsWalletForm.KEYS_MISMATCH);
+                    }
+
                     ((SettingsWalletForm)walletForm).setEncryptionPubKey(Storage.NO_PASSWORD_KEY, deleteBackups);
                     walletForm.saveAndRefresh();
                     EventManager.get().post(new RequestOpenWalletsEvent());
