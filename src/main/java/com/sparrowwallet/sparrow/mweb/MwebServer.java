@@ -245,6 +245,10 @@ public class MwebServer {
         return tx2;
     }
 
+    public boolean isRunning() {
+        return channel != null;
+    }
+
     public Sha256Hash broadcast(Transaction tx) {
         var resp = stub.broadcast(BroadcastRequest.newBuilder()
                 .setRawTx(ByteString.copyFrom(tx.bitcoinSerialize()))

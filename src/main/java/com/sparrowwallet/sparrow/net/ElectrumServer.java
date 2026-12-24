@@ -30,7 +30,6 @@ import com.sparrowwallet.sparrow.net.esplora.EsploraServerRpc;
 import com.sparrowwallet.sparrow.net.cormorant.bitcoind.CormorantBitcoindUnsupportedException;
 import com.sparrowwallet.sparrow.paynym.PayNym;
 import com.sparrowwallet.sparrow.paynym.PayNymService;
-import io.grpc.StatusRuntimeException;
 import javafx.application.Platform;
 import javafx.beans.property.IntegerProperty;
 import javafx.beans.property.SimpleIntegerProperty;
@@ -70,6 +69,9 @@ public class ElectrumServer {
     public static final String CORE_ELECTRUM_HOST = "127.0.0.1";
 
     private static final int MINIMUM_BROADCASTS = 2;
+
+    //Names no reason: what the user is told of a failed broadcast is chosen by the words of the error
+    static final String MWEB_NOT_CONFIRMED = "The MWEB transaction was not confirmed as sent";
 
     private static final int[] NO_LABELS = new int[0];
 
@@ -3108,10 +3110,16 @@ public class ElectrumServer {
             }
         }
 
-        return broadcastTransaction(transaction);
+        MwebServer mwebServer = MwebServer.get();
+        return broadcastToServer(transaction, mwebServer != null && mwebServer.isRunning() ? mwebServer::broadcast : null);
     }
 
+    /** Broadcasts by the server alone, as is to be done with a transaction that is not the user's own. */
     public Sha256Hash broadcastTransaction(Transaction transaction) throws ServerException {
+        return broadcastToServer(transaction, null);
+    }
+
+    private Sha256Hash broadcastToServer(Transaction transaction, Function<Transaction, Sha256Hash> mwebClient) throws ServerException {
         byte[] rawtxBytes = transaction.bitcoinSerialize();
         String rawtxHex = Utils.bytesToHex(rawtxBytes);
 
@@ -3119,14 +3127,29 @@ public class ElectrumServer {
             String strTxHash = conn().electrumServerRpc.broadcastTransaction(getTransport(), rawtxHex);
             return getBroadcastTxid(transaction, Sha256Hash.wrap(strTxHash));
         } catch(ElectrumServerRpcException | IllegalStateException e) {
-            if(!isMwebBroadcastFallback(com.sparrowwallet.drongo.Coin.get(), MwebServer.get() != null)) {
-                throw new ServerException(e.getMessage(), e);
-            }
-            try {
-                return MwebServer.get().broadcast(transaction);
-            } catch(StatusRuntimeException ex) {
-                throw new ServerException(ex.getMessage(), ex);
-            }
+            return broadcastAfterError(com.sparrowwallet.drongo.Coin.get(), transaction, e, mwebClient);
+        }
+    }
+
+    /**
+     * Servers may not take a transaction with MWEB data, so it is given to the MWEB client after an error. For any other transaction the server's
+     * answer counts.
+     *
+     * @param mwebClient null where the MWEB client is not running, or not to be used
+     */
+    static Sha256Hash broadcastAfterError(com.sparrowwallet.drongo.Coin coin, Transaction transaction, RuntimeException error, Function<Transaction, Sha256Hash> mwebClient) throws ServerException {
+        if(coin != com.sparrowwallet.drongo.Coin.LITECOIN || !hasMwebData(transaction)) {
+            throw new ServerException(error.getMessage(), error);
+        }
+
+        log.warn("The server did not take the MWEB transaction", error);
+        if(mwebClient == null) {
+            throw new ServerException(MWEB_NOT_CONFIRMED, error);
+        }
+        try {
+            return mwebClient.apply(transaction);
+        } catch(RuntimeException e) {
+            throw new ServerException(MWEB_NOT_CONFIRMED, e);
         }
     }
 
@@ -3141,9 +3164,9 @@ public class ElectrumServer {
         return transaction.getTxId();
     }
 
-    //Only Litecoin has MWEB, so a rejection on any other coin is reported as is
-    static boolean isMwebBroadcastFallback(com.sparrowwallet.drongo.Coin coin, boolean mwebServerRunning) {
-        return coin == com.sparrowwallet.drongo.Coin.LITECOIN && mwebServerRunning;
+    //Transaction.isMweb is false for one that moves coins into MWEB, as its inputs are ordinary ones
+    private static boolean hasMwebData(Transaction transaction) {
+        return transaction.isMweb() || (transaction.isSegwit() && (transaction.getSegwitFlag() & 8) != 0 && !transaction.hasNullMwebExtension());
     }
 
     public Set<String> getMempoolScriptHashes(Wallet wallet, Sha256Hash txId, Set<WalletNode> transactionNodes) throws ServerException {
