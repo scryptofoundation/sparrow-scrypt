@@ -1443,7 +1443,7 @@ public class AppController implements Initializable {
                 loadWalletService.setExecutor(Storage.LoadWalletService.getSingleThreadedExecutor());
                 loadWalletService.setOnSucceeded(workerStateEvent -> {
                     WalletAndKey walletAndKey = loadWalletService.getValue();
-                    openWallet(storage, walletAndKey, this, forceSameWindow);
+                    openWallet(storage, walletAndKey, this, forceSameWindow, new ArrayList<>());
                 });
                 loadWalletService.setOnFailed(workerStateEvent -> {
                     Throwable exception = workerStateEvent.getSource().getException();
@@ -1468,7 +1468,7 @@ public class AppController implements Initializable {
                 loadWalletService.setOnSucceeded(workerStateEvent -> {
                     EventManager.get().post(new StorageEvent(storage.getWalletId(null), TimedEvent.Action.END, "Done"));
                     WalletAndKey walletAndKey = loadWalletService.getValue();
-                    openWallet(storage, walletAndKey, this, forceSameWindow);
+                    openWallet(storage, walletAndKey, this, forceSameWindow, new ArrayList<>());
                 });
                 loadWalletService.setOnFailed(workerStateEvent -> {
                     EventManager.get().post(new StorageEvent(storage.getWalletId(null), TimedEvent.Action.END, "Failed"));
@@ -1502,7 +1502,7 @@ public class AppController implements Initializable {
         }
     }
 
-    private void openWallet(Storage storage, WalletAndKey walletAndKey, AppController appController, boolean forceSameWindow) {
+    private void openWallet(Storage storage, WalletAndKey walletAndKey, AppController appController, boolean forceSameWindow, List<Wallet> lockedAccounts) {
         try {
             storage.restorePublicKeysFromSeed(walletAndKey.getWallet(), walletAndKey.getKey());
             try {
@@ -1512,10 +1512,21 @@ public class AppController implements Initializable {
             }
             AppController walletAppController = appController.addWalletTabOrWindow(storage, walletAndKey.getWallet(), forceSameWindow);
             for(Map.Entry<WalletAndKey, Storage> entry : walletAndKey.getChildWallets().entrySet()) {
-                openWallet(entry.getValue(), entry.getKey(), walletAppController, true);
+                openWallet(entry.getValue(), entry.getKey(), walletAppController, true, lockedAccounts);
             }
             if(walletAndKey.getWallet().isMasterWallet()) {
                 Platform.runLater(() -> selectTab(walletAndKey.getWallet()));
+                if(!lockedAccounts.isEmpty()) {
+                    Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getMissingMessage(walletAndKey.getWallet(), lockedAccounts)));
+                }
+            }
+        } catch(KeysLockedException e) {
+            log.error("Error opening wallet, keys locked", e);
+            if(walletAndKey.getWallet().isMasterWallet()) {
+                storage.close();
+                Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, KeysLockedException.getNotOpenedMessage(storage.getWalletName(null), walletAndKey.getWallet())));
+            } else {
+                lockedAccounts.add(walletAndKey.getWallet());
             }
         } catch(Exception e) {
             log.error("Error opening wallet", e);

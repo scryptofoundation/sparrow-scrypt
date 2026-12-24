@@ -12,6 +12,7 @@ import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.glyphfont.FontAwesome5;
 import com.sparrowwallet.sparrow.io.FileImport;
 import com.sparrowwallet.sparrow.io.ImportException;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -145,7 +146,7 @@ public abstract class FileImportPane extends TitledDescriptionPane {
                 if(e instanceof JsonParseException || e.getCause() instanceof JsonParseException) {
                     errorMessage = "File was not in JSON format";
                 }
-                setError("Import Error", errorMessage);
+                setError(e.getCause() instanceof KeysLockedException ? KeysLockedException.TITLE : "Import Error", errorMessage);
                 importButton.setDisable(false);
             }
         }

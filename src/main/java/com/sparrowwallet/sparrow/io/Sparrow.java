@@ -115,9 +115,9 @@ public class Sparrow implements WalletImport, WalletExport {
             } else {
                 WalletAndKey walletAndKey = storage.loadEncryptedWallet(password);
                 wallet = walletAndKey.getWallet();
-                wallet.decrypt(walletAndKey.getKey());
+                KeysCheck.decrypt(wallet, walletAndKey.getKey());
                 for(Map.Entry<WalletAndKey, Storage> entry : walletAndKey.getChildWallets().entrySet()) {
-                    entry.getKey().getWallet().decrypt(entry.getKey().getKey());
+                    KeysCheck.decrypt(entry.getKey().getWallet(), entry.getKey().getKey());
                 }
             }
 

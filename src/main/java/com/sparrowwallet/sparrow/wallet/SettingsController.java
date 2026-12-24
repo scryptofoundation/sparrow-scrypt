@@ -17,6 +17,7 @@ import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.control.*;
 import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.Config;
+import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.io.bbqr.BBQR;
@@ -617,6 +618,9 @@ public class SettingsController extends WalletFormController implements Initiali
                 try {
                     storage.restorePublicKeysFromSeed(editedWallet, key);
                     replaceWallet(editedWallet);
+                } catch(KeysLockedException e) {
+                    log.error("Error restoring public keys from seed", e);
+                    Platform.runLater(() -> showErrorDialog(KeysLockedException.TITLE, e.getMessage()));
                 } catch(Exception e) {
                     log.error("Error restoring public keys from seed", e);
                 } finally {

@@ -298,7 +298,12 @@ public class Storage {
         persistence.close();
     }
 
-    public void restorePublicKeysFromSeed(Wallet wallet, Key key) throws MnemonicException {
+    /**
+     * Derives the public keys which are not in the file from the seeds and private keys in it.
+     *
+     * @throws KeysLockedException where the key is not the one of every keystore. No public key is set then
+     */
+    public void restorePublicKeysFromSeed(Wallet wallet, Key key) throws MnemonicException, KeysLockedException {
         checkWalletNetwork(wallet);
 
         if(wallet.containsMasterPrivateKeys()) {
@@ -309,7 +314,7 @@ public class Storage {
                     throw new IllegalStateException("Wallet was not encrypted, but seed is");
                 }
 
-                copy.decrypt(key);
+                KeysCheck.decrypt(copy, key);
             }
 
             for(int i = 0; i < copy.getKeystores().size(); i++) {

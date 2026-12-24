@@ -633,6 +633,26 @@ public class SettingsPasswordTest {
         Assertions.assertEquals(passwords, wallet.passwordsThatOpen(List.of("one", "old")));
     }
 
+    @Test
+    public void wordsWhereKeysAreLockedAtOpening() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1, ACCOUNT_2));
+        Wallet master = wallet.masterWallet;
+        List<Wallet> accounts = master.getChildWallets();
+        String notOpened = KeysLockedException.getNotOpenedMessage("Savings", master);
+        Assertions.assertTrue(notOpened.startsWith("The password is right for the wallet file Savings, but not for the keys of Deposit. "), notOpened);
+
+        String missing = KeysLockedException.getMissingMessage(master, List.of(accounts.getFirst()));
+        Assertions.assertTrue(missing.startsWith("The account Account #1 could not be opened and is missing from the list. "), missing);
+        Assertions.assertTrue(missing.endsWith("Settings of the first account shows them."), missing);
+        Assertions.assertTrue(KeysLockedException.getMissingMessage(master, accounts).startsWith("The accounts Account #1, Account #2 could not be opened and are missing from the list. "));
+
+        master.getKeystores().getFirst().setSeed(null);
+        Assertions.assertFalse(KeysLockedException.getMissingMessage(master, accounts).contains("seed words"));
+        accounts.clear();
+        Assertions.assertTrue(KeysLockedException.getNotOpenedMessage("Savings", master).contains("not for the keys of Savings. "));
+        wallet.storage.closeAndWait();
+    }
+
     /** What comes out with a wrong key would give addresses that nobody can spend from. */
     @Test
     public void wrongKeyThatSeemsToOpenGivesNoPublicKey() throws Exception {
