@@ -1683,11 +1683,7 @@ public class SendController extends WalletFormController implements Initializabl
                 utxoSelectorProperty.set(presetUtxoSelector);
                 updateTransaction(true);
             } else if(utxoSelector instanceof PresetUtxoSelector existingUtxoSelector) {
-                PresetUtxoSelector presetUtxoSelector = new PresetUtxoSelector(new ArrayList<>(existingUtxoSelector.getPresetUtxos()), new ArrayList<>(existingUtxoSelector.getExcludedUtxos()));
-                presetUtxoSelector.getPresetUtxos().remove(event.getUtxo());
-                presetUtxoSelector.getExcludedUtxos().add(event.getUtxo());
-                utxoSelectorProperty.set(presetUtxoSelector);
-                updateTransaction(replacedTransactionProperty.get() == null);
+                changePickedCoins(PickedCoins.exclude(existingUtxoSelector, event.getUtxo(), replacedTransaction));
             } else {
                 ExcludeTxoFilter excludeTxoFilter = new ExcludeTxoFilter();
                 if(txoFilterProperty.get() instanceof ExcludeTxoFilter existingTxoFilter) {
@@ -1698,6 +1694,15 @@ public class SendController extends WalletFormController implements Initializabl
                 txoFilterProperty.set(excludeTxoFilter);
                 updateTransaction();
             }
+        }
+    }
+
+    private void changePickedCoins(PickedCoins.Change change) {
+        utxoSelectorProperty.set(change.utxoSelector());
+        if(change.sendMax() == null) {
+            updateTransaction();
+        } else {
+            updateTransaction(change.sendMax().booleanValue());
         }
     }
 
@@ -1716,10 +1721,7 @@ public class SendController extends WalletFormController implements Initializabl
             if(utxoSelector instanceof MaxUtxoSelector) {
                 updateTransaction(true);
             } else if(utxoSelector instanceof PresetUtxoSelector existingUtxoSelector) {
-                List<BlockTransactionHashIndex> frozenUtxos = event.getUtxos().stream().filter(utxo -> utxo.getStatus() == Status.FROZEN).collect(Collectors.toList());
-                List<BlockTransactionHashIndex> frozenPresetUtxos = existingUtxoSelector.getPresetUtxos().stream()
-                        .filter(utxo -> frozenUtxos.stream().anyMatch(frozen -> frozen.getHash().equals(utxo.getHash()) && frozen.getIndex() == utxo.getIndex()))
-                        .collect(Collectors.toList());
+                List<BlockTransactionHashIndex> frozenPresetUtxos = PickedCoins.getFrozen(existingUtxoSelector, event.getUtxos());
                 BlockTransaction replacedTransaction = replacedTransactionProperty.get();
                 if(!frozenPresetUtxos.isEmpty() && replacedTransaction != null && !getWalletForm().getWallet().isSafeToAddInputsOrOutputs(replacedTransaction)) {
                     //Removing an input could break the silent payment outputs of the replaced transaction, so clear the replacement rather than rebuild it
@@ -1727,10 +1729,7 @@ public class SendController extends WalletFormController implements Initializabl
                     return;
                 }
 
-                PresetUtxoSelector presetUtxoSelector = new PresetUtxoSelector(new ArrayList<>(existingUtxoSelector.getPresetUtxos()), new ArrayList<>(existingUtxoSelector.getExcludedUtxos()));
-                presetUtxoSelector.getPresetUtxos().removeAll(frozenPresetUtxos);
-                utxoSelectorProperty.set(presetUtxoSelector);
-                updateTransaction(replacedTransaction == null);
+                changePickedCoins(PickedCoins.statusChanged(existingUtxoSelector, event.getUtxos(), replacedTransaction));
             } else {
                 updateTransaction();
             }
