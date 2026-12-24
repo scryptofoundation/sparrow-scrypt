@@ -457,8 +457,8 @@ public final class MintFlow {
                     for(Wallet wallet : file) {
                         //Each wallet is decrypted itself: decrypting a master leaves a child that is not nested, such as the Taproot wallet, encrypted
                         Wallet copy = wallet.copy();
-                        storage.decryptWallet(copy, password.get());
                         copies.add(copy);
+                        storage.decryptWallet(copy, password.get());
                     }
                     return copies;
                 } catch(Exception e) {

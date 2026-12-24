@@ -21,7 +21,7 @@ import com.sparrowwallet.drongo.wallet.MnemonicException;
 import com.sparrowwallet.drongo.wallet.StandardAccount;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.EventManager;
-import com.sparrowwallet.sparrow.SparrowWallet;
+import com.sparrowwallet.sparrow.TestHome;
 import com.sparrowwallet.sparrow.event.WalletFilePasswordChangedEvent;
 import com.sparrowwallet.sparrow.event.WalletLabelChangedEvent;
 import com.sparrowwallet.sparrow.io.KeysCheck;
@@ -70,6 +70,7 @@ import java.util.function.Function;
 public class SettingsPasswordTest {
     @TempDir
     private static Path tempHome;
+    private static TestHome testHome;
 
     private static final String PASSPHRASE = "throwaway";
     private static final String LITVM_KEY = String.format("%064x", 7);
@@ -78,12 +79,12 @@ public class SettingsPasswordTest {
 
     @BeforeAll
     public static void setUpAll() {
-        System.setProperty(SparrowWallet.APP_HOME_PROPERTY, tempHome.toString());
+        testHome = TestHome.use(tempHome);
     }
 
     @AfterAll
     public static void tearDownAll() {
-        System.clearProperty(SparrowWallet.APP_HOME_PROPERTY);
+        testHome.restore();
     }
 
     private final List<SettingsWalletForm> openForms = new ArrayList<>();
@@ -223,8 +224,7 @@ public class SettingsPasswordTest {
             if(password != null) {
                 Assertions.assertTrue(SameSeedChildWallets.unlock(masterWallet, key(storage.getEncryptionKey(password))));
             }
-            Wallet childWallet = account.apply(masterWallet);
-            SameSeedChildWallets.clearLink(childWallet);
+            Wallet childWallet = SameSeedChildWallets.addWithoutLink(masterWallet, account);
             encrypt(masterWallet, password);
             if(save) {
                 storage.saveWallet(childWallet);
@@ -1247,6 +1247,44 @@ public class SettingsPasswordTest {
         wallet.changePassword(form, "two");
         wallet.assertOpensWithPresentPassword(2);
         Assertions.assertEquals(List.of(), wallet.linkRows());
+    }
+
+    /** The keys would get the new password and the link would keep the old one. An account can be added all the same. */
+    @Test
+    public void linkInUseLockedInAFileWithoutPassword() throws Exception {
+        OpenWallet wallet = new OpenWallet(null, List.of(ACCOUNT_1));
+        wallet.setLink(LitVmLink.fromPrivateKey(LITVM_KEY).encrypt(wallet.key(wallet.storage.getEncryptionKey("old"))));
+        Object locked = wallet.masterWallet.getLitVmLink().getEncryptedData();
+        Assertions.assertFalse(wallet.storage.needsPassword(wallet.masterWallet));
+        Wallet added = wallet.addAccount(ACCOUNT_2, true);
+        Assertions.assertNull(added.getLitVmLink());
+
+        SettingsWalletForm form = wallet.settings(0);
+        ECKey newKey = wallet.storage.getEncryptionKey("two");
+        PasswordNotChangedException refusal = Assertions.assertThrows(PasswordNotChangedException.class, () -> form.lockCopy(wallet.key(newKey), ECKey.fromPublicOnly(newKey)));
+        Assertions.assertEquals(PasswordNotChangedException.LITVM_LOCKED, refusal.getMessage());
+        Assertions.assertFalse(KeysCheck.isLocked(form.getWallet()));
+        Assertions.assertEquals(Storage.NO_PASSWORD_KEY, wallet.storage.getEncryptionPubKey());
+        Assertions.assertEquals(locked, wallet.masterWallet.getLitVmLink().getEncryptedData());
+
+        LitVmLinks.unlink(wallet.masterWallet, wallet.storage);
+        wallet.tellLinksChanged(wallet.masterWallet);
+        wallet.changePassword(form, "two");
+        wallet.assertOpensWithPresentPassword(3);
+    }
+
+    /** An export is encrypted with what was typed. */
+    @Test
+    public void wrongPasswordForAWalletWithoutKeysOfItsOwn() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of());
+        Wallet copy = wallet.masterWallet.copy();
+        copy.getKeystores().getFirst().setSeed(null);
+        copy.getKeystores().getFirst().setSource(KeystoreSource.SW_WATCH);
+        Assertions.assertTrue(copy.isEncrypted());
+        Assertions.assertEquals(Storage.INCORRECT_PASSWORD, Assertions.assertThrows(KeyCrypterException.class, () -> wallet.storage.decryptWallet(copy, "wrong")).getMessage());
+        wallet.storage.decryptWallet(copy, "one");
+        Assertions.assertFalse(copy.isEncrypted());
+        wallet.storage.closeAndWait();
     }
 
     /** What comes out with a wrong key is told by the address of the link. */

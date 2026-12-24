@@ -5,6 +5,7 @@ import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.InvalidPasswordException;
 import com.sparrowwallet.drongo.crypto.Key;
+import com.sparrowwallet.drongo.wallet.LitVmLink;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
@@ -35,7 +36,7 @@ import java.util.function.Function;
 public final class SameSeedChildWallets {
     private static final Logger log = LoggerFactory.getLogger(SameSeedChildWallets.class);
 
-    private static final String LINK_LOCKED_ADVICE = " No account was added. If you have the LitVM key elsewhere, unlink LitVM first.";
+    private static final String LINK_LOCKED_ADVICE = " No account was added. Unlinking LitVM deletes this key from the wallet file. Only if you have the key elsewhere, unlink it, then try again.";
 
     private SameSeedChildWallets() {}
 
@@ -45,7 +46,7 @@ public final class SameSeedChildWallets {
      * @param retry runs when the user wants to try again after a wrong password
      */
     public static void add(WalletForm walletForm, Wallet masterWallet, Window owner, Function<Wallet, Wallet> adder, Consumer<Wallet> onAdded, Runnable retry) {
-        if(!masterWallet.isEncrypted()) {
+        if(!walletForm.getStorage().needsPassword(masterWallet)) {
             Wallet childWallet = derive(masterWallet, adder);
             if(childWallet == null) {
                 return;
@@ -104,9 +105,7 @@ public final class SameSeedChildWallets {
     /** The new child, or null after telling the user why it could not be derived. */
     private static Wallet derive(Wallet masterWallet, Function<Wallet, Wallet> adder) {
         try {
-            Wallet childWallet = adder.apply(masterWallet);
-            clearLink(childWallet);
-            return childWallet;
+            return addWithoutLink(masterWallet, adder);
         } catch(RuntimeException e) {
             log.error("Error adding child wallet", e);
             AppServices.showErrorDialog("Cannot add wallet", e.getMessage());
@@ -134,8 +133,14 @@ public final class SameSeedChildWallets {
     }
 
     /** The LitVM account belongs to the master wallet. A new account is made as a copy of that, and would hold the key a second time. */
-    public static void clearLink(Wallet childWallet) {
-        childWallet.setLitVmLink(null);
+    public static Wallet addWithoutLink(Wallet masterWallet, Function<Wallet, Wallet> adder) {
+        LitVmLink litVmLink = masterWallet.getLitVmLink();
+        masterWallet.setLitVmLink(null);
+        try {
+            return adder.apply(masterWallet);
+        } finally {
+            masterWallet.setLitVmLink(litVmLink);
+        }
     }
 
     public static void saveChildWallets(Wallet masterWallet) {

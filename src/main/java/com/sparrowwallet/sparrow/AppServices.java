@@ -1891,7 +1891,7 @@ public class AppServices {
             Wallet wallet = selectWallet(List.of(PolicyType.SINGLE_HD), scriptTypes, true, true, lnurlAuth.getLoginMessage(), true);
 
             if(wallet != null) {
-                if(wallet.isEncrypted()) {
+                if(KeysCheck.isLocked(wallet)) {
                     Storage storage = AppServices.get().getOpenWallets().get(wallet);
                     Wallet copy = wallet.copy();
                     WalletPasswordDialog dlg = new WalletPasswordDialog(copy.getMasterName(), WalletPasswordDialog.PasswordRequirement.LOAD);
@@ -1903,8 +1903,8 @@ public class AppServices {
                             EventManager.get().post(new StorageEvent(storage.getWalletId(wallet), TimedEvent.Action.END, "Done"));
                             ECKey encryptionFullKey = keyDerivationService.getValue();
                             Key key = new Key(encryptionFullKey.getPrivKeyBytes(), storage.getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
-                            copy.decrypt(key);
                             try {
+                                KeysCheck.decrypt(copy, key);
                                 lnurlAuth.sendResponse(copy);
                                 EventManager.get().post(new StatusEvent("Successfully authenticated to " + lnurlAuth.getDomain()));
                             } catch(Exception e) {
@@ -2027,8 +2027,7 @@ public class AppServices {
         List<Wallet> childWallets = new ArrayList<>();
         for(StandardAccount whirlpoolAccount : StandardAccount.WHIRLPOOL_ACCOUNTS) {
             if(decryptedWallet.getChildWallet(whirlpoolAccount) == null) {
-                Wallet childWallet = decryptedWallet.addChildWallet(whirlpoolAccount);
-                SameSeedChildWallets.clearLink(childWallet);
+                Wallet childWallet = SameSeedChildWallets.addWithoutLink(decryptedWallet, wallet -> wallet.addChildWallet(whirlpoolAccount));
                 childWallets.add(childWallet);
                 EventManager.get().post(new ChildWalletsAddedEvent(storage, decryptedWallet, childWallet));
             }

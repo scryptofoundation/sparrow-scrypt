@@ -1640,6 +1640,14 @@ public class AppController implements Initializable {
             return;
         }
 
+        //Before an existing wallet is replaced
+        if(KeysCheck.isLocked(wallet)) {
+            throw new IllegalArgumentException("Imported wallet must be unencrypted");
+        }
+        if(LitVmLinks.isLocked(wallet, null)) {
+            showErrorDialog(LitVmLinks.LOCKED_TITLE, LitVmLinks.LOCKED);
+        }
+
         File walletFile = Storage.getExistingWallet(wallet.getName());
         if(walletFile != null) {
             Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
@@ -1669,10 +1677,6 @@ public class AppController implements Initializable {
             }
 
             walletFile.delete();
-        }
-
-        if(wallet.isEncrypted()) {
-            throw new IllegalArgumentException("Imported wallet must be unencrypted");
         }
 
         Storage storage = new Storage(Storage.getWalletFile(wallet.getName()));
@@ -3295,7 +3299,7 @@ public class AppController implements Initializable {
                 "The wallet file" + (deletesBackups ? " and any backups" : "") + " will be deleted. Are you sure?", ButtonType.NO, ButtonType.YES);
         if(optButtonType.isPresent() && optButtonType.get() == ButtonType.YES) {
             Storage storage = selectedWalletForm.getStorage();
-            if(selectedWalletForm.getMasterWallet().isEncrypted()) {
+            if(storage.needsPassword(selectedWalletForm.getMasterWallet())) {
                 WalletPasswordDialog dlg = new WalletPasswordDialog(selectedWalletForm.getWallet().getMasterName(), WalletPasswordDialog.PasswordRequirement.LOAD);
                 dlg.initOwner(rootStack.getScene().getWindow());
                 Optional<SecureString> password = dlg.showAndWait();

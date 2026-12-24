@@ -9,7 +9,7 @@ import java.util.List;
 public class PasswordNotChangedException extends StorageException {
     public static final String TITLE = "Password not changed";
     public static final String ACCOUNTS_CHANGED = "An account of this wallet was added or changed meanwhile. Nothing was changed. Please try again.";
-    public static final String LITVM_LOCKED = LitVmLinks.LOCKED + " The password was not changed. If you have the LitVM key elsewhere, unlink LitVM first, then change the password.";
+    public static final String LITVM_LOCKED = LitVmLinks.LOCKED + " The password was not changed. Unlinking LitVM deletes this key from the wallet file. Only if you have the key elsewhere, unlink it, then change the password.";
 
     private final boolean copyDropped;
 

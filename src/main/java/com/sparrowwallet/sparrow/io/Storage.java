@@ -1128,6 +1128,11 @@ public class Storage {
         }
     }
 
+    /** Whether the password of the wallet file is needed for the wallet's keys. In a file without one only a LitVM link can still be locked, which it would not open. */
+    public boolean needsPassword(Wallet wallet) {
+        return wallet.isEncrypted() && !NO_PASSWORD_KEY.equals(encryptionPubKey);
+    }
+
     /**
      * Decrypts the keys of a copy of an open wallet with the password. A wrong password does not always fail to decrypt, so it is compared with the
      * one of the wallet file first. After a password change that was not completed the keys may still be locked with the earlier one: that is taken
@@ -1137,12 +1142,13 @@ public class Storage {
      * @throws KeyCrypterException where the password is wrong. The copy is then not to be used any more
      */
     public void decryptWallet(Wallet wallet, CharSequence password) throws IOException, StorageException {
-        if(!KeysCheck.isLocked(wallet)) {
+        boolean hasPassword = encryptionPubKey != null && !NO_PASSWORD_KEY.equals(encryptionPubKey);
+        if(!KeysCheck.isLocked(wallet) && !hasPassword) {
             return;
         }
 
         ECKey encryptionFullKey = getEncryptionKey(password);
-        if(encryptionPubKey != null && !NO_PASSWORD_KEY.equals(encryptionPubKey) && encryptionPubKey.equals(ECKey.fromPublicOnly(encryptionFullKey))) {
+        if(hasPassword && encryptionPubKey.equals(ECKey.fromPublicOnly(encryptionFullKey))) {
             Key key = new Key(encryptionFullKey.getPrivKeyBytes(), getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
             try {
                 KeysCheck.decrypt(wallet, key);
@@ -1150,6 +1156,11 @@ public class Storage {
                 key.clear();
             }
             return;
+        }
+
+        if(!KeysCheck.isLocked(wallet)) {
+            //Nothing in the wallet tells that this is an earlier password
+            throw new KeyCrypterException(INCORRECT_PASSWORD);
         }
 
         try {

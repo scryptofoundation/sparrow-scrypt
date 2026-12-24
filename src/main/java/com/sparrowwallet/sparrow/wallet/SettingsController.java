@@ -19,6 +19,7 @@ import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.Config;
 import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
+import com.sparrowwallet.sparrow.io.LitVmLinks;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
 import com.sparrowwallet.sparrow.io.bbqr.BBQR;
@@ -863,7 +864,7 @@ public class SettingsController extends WalletFormController implements Initiali
 
     private void addAccounts(Wallet masterWallet, List<StandardAccount> standardAccounts, boolean discoverAccounts) {
         if(masterWallet.getKeystores().stream().anyMatch(ks -> ks.getSource() == KeystoreSource.SW_SEED)) {
-            if(masterWallet.isEncrypted()) {
+            if(walletForm.getStorage().needsPassword(masterWallet)) {
                 String walletId = walletForm.getWalletId();
                 WalletPasswordDialog dlg = new WalletPasswordDialog(masterWallet.getName(), WalletPasswordDialog.PasswordRequirement.LOAD);
                 dlg.initOwner(addAccount.getScene().getWindow());
@@ -954,7 +955,9 @@ public class SettingsController extends WalletFormController implements Initiali
                     }
                 } else if(discoverAccounts) {
                     ECKey discoveryPubKey = walletForm.getStorage().getEncryptionPubKey();
-                    ElectrumServer.AccountDiscoveryService accountDiscoveryService = new ElectrumServer.AccountDiscoveryService(masterWallet, standardAccounts);
+                    Wallet discoveryWallet = masterWallet.copy();
+                    discoveryWallet.setLitVmLink(null);
+                    ElectrumServer.AccountDiscoveryService accountDiscoveryService = new ElectrumServer.AccountDiscoveryService(discoveryWallet, standardAccounts);
                     accountDiscoveryService.setOnSucceeded(event -> {
                         if(isPasswordChangedSince(discoveryPubKey)) {
                             return;
@@ -1030,9 +1033,7 @@ public class SettingsController extends WalletFormController implements Initiali
     }
 
     private static Wallet addChildWallet(Wallet masterWallet, StandardAccount standardAccount) {
-        Wallet childWallet = masterWallet.addChildWallet(standardAccount);
-        SameSeedChildWallets.clearLink(childWallet);
-        return childWallet;
+        return SameSeedChildWallets.addWithoutLink(masterWallet, wallet -> wallet.addChildWallet(standardAccount));
     }
 
     private void addAndSaveAccount(Wallet masterWallet, StandardAccount standardAccount, Key key) {
@@ -1122,7 +1123,7 @@ public class SettingsController extends WalletFormController implements Initiali
     }
 
     private void updateLinkLitVm(Wallet openMasterWallet) {
-        boolean linked = openMasterWallet != null && openMasterWallet.getLitVmLink() != null;
+        boolean linked = openMasterWallet != null && !LitVmLinks.getLinkedWallets(openMasterWallet).isEmpty();
         linkLitVm.setText(linked ? "Unlink LitVM..." : "Link LitVM...");
         linkLitVm.setDisable(openMasterWallet == null || (!linked && !LitVmLinkDialog.canLink(openMasterWallet)));
     }
@@ -1134,7 +1135,7 @@ public class SettingsController extends WalletFormController implements Initiali
             return;
         }
 
-        if(openMasterWallet.getLitVmLink() != null) {
+        if(!LitVmLinks.getLinkedWallets(openMasterWallet).isEmpty()) {
             LitVmLinkDialog.unlink(openMasterWallet, walletForm.getStorage(), linkLitVm.getScene().getWindow());
         } else {
             LitVmLinkDialog.link(openMasterWallet, walletForm.getStorage(), linkLitVm.getScene().getWindow());

@@ -23,6 +23,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 
@@ -152,11 +153,13 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
     }
 
     public static void unlink(Wallet masterWallet, Storage storage, Window owner) {
-        LitVmLink link = masterWallet.getLitVmLink();
-        if(link == null) {
+        //An account may still hold a copy where the master wallet was unlinked by an earlier version
+        List<Wallet> linkedWallets = LitVmLinks.getLinkedWallets(masterWallet);
+        if(linkedWallets.isEmpty()) {
             return;
         }
 
+        LitVmLink link = linkedWallets.getFirst().getLitVmLink();
         String detail = link.isSeparateAccount() ? "The separate account's " + (link.getSource() == LitVmLink.Source.MNEMONIC ? "seed words are" : "private key is")
                 + " removed from this wallet file. Make sure you have them elsewhere (e.g. MetaMask) before unlinking." : "The account can be linked again at any time from this wallet's seed.";
         String otherAccounts = LitVmLinks.getOtherAccounts(masterWallet);
@@ -224,7 +227,7 @@ public class LitVmLinkDialog extends Dialog<LitVmLinkDialog.Choice> {
     private static void withWalletKey(Wallet masterWallet, Storage storage, Window owner, Runnable onAbort, Consumer<Key> action) {
         boolean encrypted;
         try {
-            encrypted = masterWallet.isEncrypted() || storage.isEncrypted();
+            encrypted = storage.needsPassword(masterWallet) || storage.isEncrypted();
         } catch(IOException e) {
             AppServices.showErrorDialog("Could Not Read Wallet", e.getMessage());
             onAbort.run();

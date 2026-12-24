@@ -11,7 +11,6 @@ import com.sparrowwallet.drongo.crypto.ECKey;
 import com.sparrowwallet.drongo.crypto.EncryptionType;
 import com.sparrowwallet.drongo.crypto.InvalidPasswordException;
 import com.sparrowwallet.drongo.crypto.Key;
-import com.sparrowwallet.drongo.crypto.KeyCrypterException;
 import com.sparrowwallet.drongo.policy.PolicyType;
 import com.sparrowwallet.drongo.wallet.KeystoreSource;
 import com.sparrowwallet.drongo.wallet.StandardAccount;
@@ -19,6 +18,7 @@ import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
 import com.sparrowwallet.sparrow.EventManager;
 import com.sparrowwallet.sparrow.event.*;
+import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
@@ -127,7 +127,7 @@ public class SettingsDialog extends WalletDialog {
 
     private void showSeed() {
         Wallet wallet = getWalletForm().getWallet().copy();
-        if(wallet.isEncrypted()) {
+        if(KeysCheck.isLocked(wallet)) {
             Wallet copy = wallet.copy();
             String walletId = getWalletForm().getWalletId();
 
@@ -153,12 +153,12 @@ public class SettingsDialog extends WalletDialog {
 
                         try {
                             key = new Key(encryptionFullKey.getPrivKeyBytes(), getWalletForm().getStorage().getKeyDeriver().getSalt(), EncryptionType.Deriver.ARGON2);
-                            copy.decrypt(key);
+                            KeysCheck.decrypt(copy, key);
                             showSuccessDialog("Wallet Seed", copy.getKeystores().get(0).getSeed().getMnemonicString().asString());
-                        } catch(KeyCrypterException e) {
+                        } catch(KeysLockedException e) {
                             //The password was verified against the wallet file before
                             log.error("Error decrypting the wallet's keys", e);
-                            showErrorDialog(KeysLockedException.TITLE, KeysLockedException.MESSAGE);
+                            showErrorDialog(KeysLockedException.TITLE, e.getMessage());
                         } finally {
                             if(key != null) {
                                 key.clear();

@@ -38,12 +38,10 @@ public class KeysCheck {
      */
     public static void check(Wallet wallet, Key key) throws StorageException {
         Wallet copy = wallet.copy();
-        decrypt(copy, key);
-        for(int i = 0; i < wallet.getKeystores().size(); i++) {
-            //A copy shares the words of a seed that was not encrypted
-            if(wallet.getKeystores().get(i).isEncrypted()) {
-                copy.getKeystores().get(i).clearPrivate();
-            }
+        try {
+            decrypt(copy, key);
+        } finally {
+            copy.clearPrivate();
         }
         if(LitVmLinks.isLocked(wallet, key)) {
             throw new StorageException(LitVmLinks.LOCKED);

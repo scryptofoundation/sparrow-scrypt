@@ -37,7 +37,7 @@ public class SettingsWalletForm extends WalletForm {
             "then the new one. Keep this file and all backups.";
 
     public static final String BACKUPS_KEPT = "Old backups were kept. They still open with your earlier password. When every account has opened with the new password, you can delete them yourself.";
-    public static final String BACKUPS_WITHOUT_PASSWORD_KEPT = "Old backups were kept. They still open without a password. When every account has opened with the new password, you can delete them yourself.";
+    public static final String BACKUPS_WITHOUT_PASSWORD_KEPT = "Old backups were kept. They still open without a password, so anyone who gets these files can open this wallet. When every account has opened with the new password, delete them yourself.";
 
     private Wallet walletCopy;
     private final WalletForm appWalletForm;
@@ -223,6 +223,13 @@ public class SettingsWalletForm extends WalletForm {
             //A file without a password has keys which are locked with another one
             revert();
             throw new KeysLockedException(null);
+        }
+
+        LitVmLink litVmLink = masterWalletCopy.getLitVmLink();
+        if(litVmLink != null && litVmLink.isEncrypted()) {
+            //In a file without a password, or linked again since the copy was decrypted
+            revert();
+            throw new PasswordNotChangedException(PasswordNotChangedException.LITVM_LOCKED, true);
         }
 
         boolean sameKeys = getOtherWalletsWithKeys().stream()

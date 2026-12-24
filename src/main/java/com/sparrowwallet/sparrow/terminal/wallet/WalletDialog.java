@@ -69,7 +69,7 @@ public class WalletDialog extends DialogWindow {
     }
 
     protected void addAccount(Wallet masterWallet, StandardAccount standardAccount, Runnable postAddition) {
-        if(masterWallet.isEncrypted()) {
+        if(getWalletForm().getStorage().needsPassword(masterWallet)) {
             String walletId = getWalletForm().getWalletId();
 
             TextInputDialogBuilder builder = new TextInputDialogBuilder().setTitle("Wallet Password");
@@ -128,8 +128,7 @@ public class WalletDialog extends DialogWindow {
         if(StandardAccount.isWhirlpoolAccount(standardAccount)) {
             childWallets = AppServices.addWhirlpoolWallets(masterWallet, getWalletForm().getWalletId(), getWalletForm().getStorage());
         } else {
-            Wallet childWallet = masterWallet.addChildWallet(standardAccount);
-            SameSeedChildWallets.clearLink(childWallet);
+            Wallet childWallet = SameSeedChildWallets.addWithoutLink(masterWallet, wallet -> wallet.addChildWallet(standardAccount));
             EventManager.get().post(new ChildWalletsAddedEvent(getWalletForm().getStorage(), masterWallet, childWallet));
             childWallets = List.of(childWallet);
         }

@@ -10,6 +10,7 @@ import com.sparrowwallet.drongo.protocol.Bech32;
 import com.sparrowwallet.drongo.protocol.Sha256Hash;
 import com.sparrowwallet.drongo.wallet.Wallet;
 import com.sparrowwallet.sparrow.AppServices;
+import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.tern.http.client.HttpResponseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -153,7 +154,7 @@ public class LnurlAuth {
             throw new IllegalArgumentException("Only singlesig HD wallets can authenticate.");
         }
 
-        if(wallet.isEncrypted()) {
+        if(KeysCheck.isLocked(wallet)) {
             throw new IllegalArgumentException("Wallet must be decrypted.");
         }
 

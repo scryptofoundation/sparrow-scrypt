@@ -50,16 +50,16 @@ public class LitVmLinks {
         }
     }
 
-    /** The wallets of the file which hold a link, also those which were not opened. */
+    /** The wallets of the file which hold a link, the master wallet first, also those which were not opened. */
     public static List<Wallet> getLinkedWallets(Wallet masterWallet) {
         return Stream.concat(Stream.of(masterWallet), masterWallet.getChildWallets().stream()).filter(wallet -> wallet.getLitVmLink() != null).toList();
     }
 
-    /** What unlinking removes besides the account that is shown, or an empty string. */
+    /** What unlinking removes besides the account of the first linked wallet, or an empty string. */
     public static String getOtherAccounts(Wallet masterWallet) {
-        LitVmLink masterLink = masterWallet.getLitVmLink();
-        String others = getLinkedWallets(masterWallet).stream()
-                .filter(wallet -> wallet.getLitVmLink().isSeparateAccount() && (masterLink == null || !wallet.getLitVmLink().getAddress().equals(masterLink.getAddress())))
+        List<Wallet> linkedWallets = getLinkedWallets(masterWallet);
+        String others = linkedWallets.stream()
+                .filter(wallet -> wallet.getLitVmLink().isSeparateAccount() && !wallet.getLitVmLink().getAddress().equals(linkedWallets.getFirst().getLitVmLink().getAddress()))
                 .map(wallet -> wallet.getLitVmLink().getAddress() + " (in " + wallet.getDisplayName() + ")").collect(Collectors.joining("\n"));
         return others.isEmpty() ? "" : "This wallet file also holds the key of another LitVM account, which is removed too:\n" + others;
     }
