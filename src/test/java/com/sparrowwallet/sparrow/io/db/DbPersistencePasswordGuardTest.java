@@ -346,6 +346,43 @@ public class DbPersistencePasswordGuardTest {
         }
     }
 
+    @Test
+    public void aNewWalletFileIsKnownByItsFullName() throws Exception {
+        //A new wallet is named without the extension until it is first stored. The live-pool key must still be the full name, so a second
+        //connection opening the stored file is seen from both sides and a first password is refused while the first connection is open.
+        Storage first = new Storage(PersistenceType.DB, tempDir.resolve("Savings").toFile());
+        first.setEncryptionPubKey(Storage.NO_PASSWORD_KEY);
+        Wallet master = buildSeededWallet("Savings");
+        master.addChildWallet(StandardAccount.ACCOUNT_1);
+        master.addChildWallet(StandardAccount.ACCOUNT_2);
+        first.saveWallet(master);
+        for(Wallet child : master.getChildWallets()) {
+            first.saveWallet(child);
+        }
+        File walletFile = first.getWalletFile();
+        try {
+            Storage second = new Storage(PersistenceType.DB, walletFile);
+            second.loadUnencryptedWallet();
+            try {
+                Assertions.assertTrue(first.isWalletFileOpenElsewhere(), "the first connection must see the second");
+                Assertions.assertTrue(second.isWalletFileOpenElsewhere(), "the second connection must see the first");
+
+                StorageException thrown = Assertions.assertThrows(StorageException.class, () -> {
+                    second.setEncryptionPubKey(ECKey.fromPublicOnly(second.getEncryptionKey("newpass")));
+                    second.saveWallet(buildWallet("Savings"));
+                });
+                Assertions.assertEquals(DbPersistence.FILE_OPEN_ELSEWHERE, thrown.getMessage(), "a first password must be refused while the file is held elsewhere");
+            } finally {
+                second.closeAndWait();
+            }
+        } finally {
+            first.closeAndWait();
+        }
+
+        Assertions.assertFalse(Storage.isEncrypted(walletFile), "the file must still carry no password");
+        Assertions.assertTrue(opensWithAllSeeds(walletFile, null, 2), "the file must still open with no password and every seed");
+    }
+
     /** Opens the file with the password and checks the master wallet and every account hold the one known seed, decrypted with that password. */
     private boolean opensWithAllSeeds(File walletFile, CharSequence password, int expectedAccounts) {
         Storage storage = new Storage(PersistenceType.DB, walletFile);
@@ -360,6 +397,10 @@ public class DbPersistencePasswordGuardTest {
             String expected = seedWords();
             for(Wallet wallet : wallets) {
                 Keystore keystore = wallet.getKeystores().getFirst();
+                if(password != null && !keystore.isEncrypted()) {
+                    //A seed left unencrypted while the file carries a password is exactly the divergence this guards against
+                    return false;
+                }
                 if(keystore.isEncrypted()) {
                     keystore.decrypt(walletAndKey.getKey());
                 }

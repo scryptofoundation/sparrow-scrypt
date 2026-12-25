@@ -300,11 +300,14 @@ public class DbPersistence implements Persistence {
                 if(!queuedWithStorageKey) {
                     update(storage, wallet, currentPassword);
                 } else if(dataSource != null && currentPassword != null && newPassword == null) {
-                    //Removing encryption writes data first, so ask the guard before update() puts unlocked keys in the file
+                    //Removing encryption writes the unlocked keys first. Hold one lock over the ask, that write and the file replacement, so
+                    //a second opening cannot slip between the question and the replacement. The lock is reentrant; updatePassword takes it again within.
                     passwordUpdated = true;
-                    refuseIfHeldElsewhere(storage);
-                    update(storage, wallet, currentPassword);
-                    updatePassword(storage, encryptionPubKey);
+                    synchronized(POOLS_LOCK) {
+                        refuseIfHeldElsewhere(storage);
+                        update(storage, wallet, currentPassword);
+                        updatePassword(storage, encryptionPubKey);
+                    }
                 } else {
                     //Adding encryption or no change: change file first
                     passwordUpdated = true;
@@ -1204,7 +1207,13 @@ public class DbPersistence implements Persistence {
 
     //The real path, link and letter case resolved, so another spelling of the file is seen as the same key
     private Path realFileKey(File walletFile) {
-        return getRealPath(walletFile.getAbsoluteFile().toPath());
+        //A new wallet is named without the extension until storeWallet adds it, so always key on the name WITH the extension: a second
+        //connection opening the stored .mv.db file must land on the same key, or neither the early question nor the last guard would see it.
+        File absolute = walletFile.getAbsoluteFile();
+        File withExtension = absolute.getName().endsWith("." + getType().getExtension())
+                ? absolute
+                : new File(absolute.getParentFile(), absolute.getName() + "." + getType().getExtension());
+        return getRealPath(withExtension.toPath());
     }
 
     /** Whether another live connection holds the same real file. A pool closed by another path does not count. Caller holds POOLS_LOCK. */
