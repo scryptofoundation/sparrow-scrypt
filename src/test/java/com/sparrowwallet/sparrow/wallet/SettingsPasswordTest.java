@@ -34,6 +34,7 @@ import com.sparrowwallet.sparrow.io.WalletAndKey;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -211,6 +212,28 @@ public class SettingsPasswordTest {
             SettingsWalletForm form = new SettingsWalletForm(storage, wallet, null);
             openForms.add(form);
             return form;
+        }
+
+        /** Opens the same wallet file a second time and keeps the connection, as opening the wallet twice does. The caller closes what is returned. */
+        Storage holdFileOpenAgain() throws Exception {
+            Storage second = new Storage(PersistenceType.DB, storage.getWalletFile());
+            try {
+                if(password == null) {
+                    second.loadUnencryptedWallet();
+                } else {
+                    second.loadEncryptedWallet(password);
+                }
+            } catch(IOException e) {
+                if(System.getProperty("os.name", "").toLowerCase().contains("win")
+                        && e.getMessage() != null
+                        && e.getMessage().contains("another process has locked a portion of the file")) {
+                    second.closeAndWait();
+                    storage.closeAndWait();
+                    Assumptions.abort("This platform does not hold the same encrypted wallet file open twice");
+                }
+                throw e;
+            }
+            return second;
         }
 
         private Key key(ECKey fullKey) {
@@ -1023,6 +1046,7 @@ public class SettingsPasswordTest {
         wallet.savingFails = true;
         IOException failure = Assertions.assertThrows(IOException.class, () -> wallet.changePassword(form, "two"));
         wallet.savingFails = false;
+        //A failure after the change began now gives the second text (the state is not known), not the old wording. These wallets have a seed and this is a change, not a removal.
         Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
         return form;
     }
@@ -1074,6 +1098,69 @@ public class SettingsPasswordTest {
                 "after a failed save, opened with " + opened);
     }
 
+    /**
+     * The same wallet file is open twice (a second connection still holds it) when a password change is applied in a settings page.
+     * A password change replaces the file, which cannot be done while another connection holds it, so the change is refused and the
+     * file and every seed go on opening with the one present password.
+     */
+    @Test
+    public void passwordChangeWithTheFileHeldTwice() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        Storage second = wallet.holdFileOpenAgain();
+        try {
+            SettingsWalletForm form = wallet.settings(0);
+            try {
+                wallet.changePassword(form, "two");
+            } catch(Exception refused) {
+                //The change is refused while the file is held twice; the file is read below for what actually opens it
+            }
+        } finally {
+            second.closeAndWait();
+        }
+
+        //The file and both seeds still open with the present password
+        wallet.password = "one";
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void firstPasswordWithTheFileHeldTwice() throws Exception {
+        OpenWallet wallet = new OpenWallet(null, List.of(ACCOUNT_1));
+        Storage second = wallet.holdFileOpenAgain();
+        try {
+            SettingsWalletForm form = wallet.settings(0);
+            try {
+                wallet.changePassword(form, "two");
+            } catch(Exception refused) {
+            }
+        } finally {
+            second.closeAndWait();
+        }
+
+        //The file is still unencrypted and both seeds open without a password
+        wallet.password = null;
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
+    @Test
+    public void passwordRemovedWithTheFileHeldTwice() throws Exception {
+        OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
+        Storage second = wallet.holdFileOpenAgain();
+        try {
+            SettingsWalletForm form = wallet.settings(0);
+            try {
+                wallet.changePassword(form, null);
+            } catch(Exception refused) {
+            }
+        } finally {
+            second.closeAndWait();
+        }
+
+        //The file keeps the present password and both seeds go on opening with it
+        wallet.password = "one";
+        wallet.assertOpensWithPresentPassword(2);
+    }
+
     @Test
     public void backupsStayAfterAFailedSave() throws Exception {
         OpenWallet wallet = new OpenWallet("one", List.of(ACCOUNT_1));
@@ -1097,6 +1184,7 @@ public class SettingsPasswordTest {
         wallet.savingFailsHalfway = true;
         Exception failure = Assertions.assertThrows(Exception.class, () -> wallet.changePassword(form, "two"));
         wallet.savingFailsHalfway = false;
+        //A failure after the change began now gives the second text (the state is not known), not the old wording. These wallets have a seed and this is a change, not a removal.
         Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
 
         wallet.storage.updateWallet(wallet.masterWallet);
