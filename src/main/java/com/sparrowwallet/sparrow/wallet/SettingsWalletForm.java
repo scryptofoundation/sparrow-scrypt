@@ -18,6 +18,7 @@ import com.sparrowwallet.sparrow.io.KeysCheck;
 import com.sparrowwallet.sparrow.io.KeysLockedException;
 import com.sparrowwallet.sparrow.io.Storage;
 import com.sparrowwallet.sparrow.io.StorageException;
+import com.sparrowwallet.sparrow.io.db.DbPersistence;
 import javafx.beans.property.BooleanProperty;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
@@ -35,6 +36,15 @@ public class SettingsWalletForm extends WalletForm {
     public static final String KEYS_MISMATCH = "Not saved: the wallet's keys do not match its password. Close the app and open it again.";
     public static final String SAVE_INCOMPLETE = "The change could not be saved completely. Do not change anything else. Close the app, open it again and try your old password first, " +
             "then the new one. Keep this file and all backups.";
+
+    //Shown when this program already holds the same file open and the last guard refuses a password change (the early question in
+    //SettingsController shows the first form, without the extra sentence). Title PasswordNotChangedException.TITLE.
+    public static final String OPEN_ELSEWHERE_EARLY = "This wallet is still open in another place in this program, so the password was not changed. " +
+            "The wallet file opens as before. Close the app, start it again, open the wallet once and then change the password.";
+    public static final String OPEN_ELSEWHERE_LAST_GUARD = "This wallet is still open in another place in this program, so the password was not changed. " +
+            "The wallet file opens as before. Change nothing more: it would not be saved. Close the app, start it again, open the wallet once and then change the password.";
+
+    public static final String CHANGE_NOT_COMPLETE_TITLE = "Password change not complete";
 
     public static final String BACKUPS_KEPT = "Old backups were kept. They still open with your earlier password. When every account has opened with the new password, you can delete them yourself.";
     public static final String BACKUPS_WITHOUT_PASSWORD_KEPT = "Old backups were kept. They still open without a password, so anyone who gets these files can open this wallet. When every account has opened with the new password, delete them yourself.";
@@ -323,8 +333,41 @@ public class SettingsWalletForm extends WalletForm {
 
     /** The title to report a failed save with. */
     public static String getSaveErrorTitle(Exception exception) {
+        if(DbPersistence.FILE_OPEN_ELSEWHERE.equals(exception.getMessage())) {
+            return PasswordNotChangedException.TITLE;
+        }
+        if(DbPersistence.PASSWORD_CHANGE_INCOMPLETE.equals(exception.getMessage())) {
+            return CHANGE_NOT_COMPLETE_TITLE;
+        }
         return exception instanceof PasswordNotChangedException ? PasswordNotChangedException.TITLE :
                 (exception instanceof KeysLockedException ? KeysLockedException.TITLE : "Error saving wallet");
+    }
+
+    //The second text: the change had begun and failed, so which password opens the file is not known. The action comes first because
+    //a narrow window may show only the first line. When a password is taken away there is no new one, so the bracket is left out, and
+    //a wallet with no seed words to look at gets the shorter words.
+    public static String changeNotCompleteText(boolean hasSeed, boolean passwordRemoved) {
+        if(hasSeed) {
+            return "Do not close the app yet, and change nothing more: it would not be saved. Look at your seed words" +
+                    (passwordRemoved ? "" : " (with the new password)") +
+                    " and write them down if you have not. Then close the app. It is not known which password opens this wallet file now. " +
+                    "Delete nothing, keep this file, every copy of it and both passwords, and ask us.";
+        }
+        return "Delete nothing, and change nothing more: it would not be saved. Keep this file, every copy of it and both passwords. " +
+                "It is not known which password opens this wallet file now. Close the app and ask us.";
+    }
+
+    private boolean walletHasSeed() {
+        return walletHasSeed(getWallet());
+    }
+
+    private static boolean walletHasSeed(Wallet wallet) {
+        return wallet != null && wallet.getKeystores().stream().anyMatch(Keystore::hasSeed);
+    }
+
+    /** The second text for a given wallet, for the save paths that have the wallet but not this form (the update thread's failure event). */
+    public static String changeNotCompleteText(Wallet wallet, boolean passwordRemoved) {
+        return changeNotCompleteText(walletHasSeed(wallet), passwordRemoved);
     }
 
     /** Whether the changes made in the copy are gone with a failed save. */
@@ -334,8 +377,15 @@ public class SettingsWalletForm extends WalletForm {
 
     /** The words to report a failed save with. Where it was to change the password, it is not known how much of that has reached the file. */
     public String getSaveError(Exception exception) {
-        if(isCopyCurrent() && requestedPubKey != null && !requestedPubKey.equals(copyPubKey)) {
-            return SAVE_INCOMPLETE;
+        //Refused because the file was held elsewhere: nothing was changed, the file opens as before. The check in SettingsController
+        //shows the first form before the change; a refusal that reaches a save shows the second form, with the extra sentence.
+        if(DbPersistence.FILE_OPEN_ELSEWHERE.equals(exception.getMessage())) {
+            return OPEN_ELSEWHERE_LAST_GUARD;
+        }
+        //The change had begun and failed, or a change was in progress and some other error stopped it: the file's password is not known.
+        if(DbPersistence.PASSWORD_CHANGE_INCOMPLETE.equals(exception.getMessage())
+                || (isCopyCurrent() && requestedPubKey != null && !requestedPubKey.equals(copyPubKey))) {
+            return changeNotCompleteText(walletHasSeed(), Storage.NO_PASSWORD_KEY.equals(requestedPubKey));
         }
 
         return exception.getMessage();

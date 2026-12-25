@@ -89,6 +89,10 @@ public class Storage {
         return persistence.getWalletId(this, wallet);
     }
 
+    public boolean isWalletFileOpenElsewhere() {
+        return persistence.isWalletFileOpenElsewhere(this);
+    }
+
     public String getWalletName(Wallet wallet) {
         return persistence.getWalletName(walletFile, wallet);
     }

@@ -1047,7 +1047,7 @@ public class SettingsPasswordTest {
         IOException failure = Assertions.assertThrows(IOException.class, () -> wallet.changePassword(form, "two"));
         wallet.savingFails = false;
         //A failure after the change began now gives the second text (the state is not known), not the old wording. These wallets have a seed and this is a change, not a removal.
-        Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
+        Assertions.assertEquals(SettingsWalletForm.changeNotCompleteText(true, false), form.getSaveError(failure));
         return form;
     }
 
@@ -1185,7 +1185,7 @@ public class SettingsPasswordTest {
         Exception failure = Assertions.assertThrows(Exception.class, () -> wallet.changePassword(form, "two"));
         wallet.savingFailsHalfway = false;
         //A failure after the change began now gives the second text (the state is not known), not the old wording. These wallets have a seed and this is a change, not a removal.
-        Assertions.assertEquals(SettingsWalletForm.SAVE_INCOMPLETE, form.getSaveError(failure));
+        Assertions.assertEquals(SettingsWalletForm.changeNotCompleteText(true, false), form.getSaveError(failure));
 
         wallet.storage.updateWallet(wallet.masterWallet);
         wallet.awaitWritten(wallet.masterWallet);

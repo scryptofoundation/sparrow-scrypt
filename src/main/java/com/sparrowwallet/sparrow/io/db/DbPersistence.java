@@ -135,7 +135,21 @@ public class DbPersistence implements Persistence {
         MetaRecord.setStatementFilter(statement -> statement != null && VALID_SCHEMA_DDL_PATTERN.matcher(statement).matches());
     }
 
+    //The live connection pools, held under the real (link and case resolved) path of each file, so a password change can tell whether
+    //it alone holds the file before replacing it. Pools, not a count, so a missed removal cannot refuse or allow for ever; a fresh run
+    //starts empty. POOLS_LOCK guards this map and the whole close/replace/reopen of a change, so no opening can slip in between.
+    private static final Map<Path, Set<DbPersistence>> OPEN_POOLS = new HashMap<>();
+    private static final Object POOLS_LOCK = new Object();
+
+    public static final String FILE_OPEN_ELSEWHERE = "This wallet is still open in another place in this program.";
+    //The change had begun and failed, so which password opens the file is not known. A marker only; carries no path.
+    public static final String PASSWORD_CHANGE_INCOMPLETE = "The password change did not complete.";
+
     private HikariDataSource dataSource;
+    private Path openPoolKey;   //the real-path key this pool is registered under, fixed when made and used unchanged to deregister
+    //A change was refused (the file is held elsewhere) after the keys in memory were locked anew. Refuse every later save of this file
+    //until a fresh run, so a change reaches every account together or none: no account is written with keys locked differently from the rest.
+    private volatile boolean passwordChangeRefused;
     private AsymmetricKeyDeriver keyDeriver;
 
     private Wallet masterWallet;
@@ -239,7 +253,17 @@ public class DbPersistence implements Persistence {
         return walletFile;
     }
 
+    //Once the guard has refused, the keys in memory are under a password the file does not have. Every save of this file is refused
+    //until a fresh run, so a change reaches every account together or none. Pending mints and inscription checks are not guarded:
+    //they write no keys, and the file they write to is the one that stays valid.
+    private void checkNotRefused() throws StorageException {
+        if(passwordChangeRefused) {
+            throw new StorageException(FILE_OPEN_ELSEWHERE);
+        }
+    }
+
     private void updatePasswordForSave(Storage storage, ECKey encryptionPubKey) throws StorageException {
+        checkNotRefused();
         try {
             updatePassword(storage, encryptionPubKey);
             passwordFailureKey = null;
@@ -269,14 +293,17 @@ public class DbPersistence implements Persistence {
             boolean passwordUpdated = false;
 
             try {
+                //Refuse before any row is written once a change has been refused
+                checkNotRefused();
                 String currentPassword = getDatasourcePassword();
 
                 if(!queuedWithStorageKey) {
                     update(storage, wallet, currentPassword);
                 } else if(dataSource != null && currentPassword != null && newPassword == null) {
-                    //Removing encryption: write data first
-                    update(storage, wallet, currentPassword);
+                    //Removing encryption writes data first, so ask the guard before update() puts unlocked keys in the file
                     passwordUpdated = true;
+                    refuseIfHeldElsewhere(storage);
+                    update(storage, wallet, currentPassword);
                     updatePassword(storage, encryptionPubKey);
                 } else {
                     //Adding encryption or no change: change file first
@@ -872,19 +899,23 @@ public class DbPersistence implements Persistence {
 
         //The password only needs to be changed if the datasource is not null - if we have not loaded the wallet from a datasource, it is a new wallet and the database is still to be created
         if(dataSource != null && !Objects.equals(currentPassword, newPassword)) {
-            if(!dataSource.isClosed()) {
-                dataSource.close();
-            }
+            //One lock holds the whole of close, ask, replace and reopen, and also the making of any pool on this file, so that a
+            //second opening of the same file cannot slip in between the question and the replacement.
+            synchronized(POOLS_LOCK) {
+                //Refuse before the file is touched if held elsewhere; our own pool stays open and the file keeps its password
+                refuseIfHeldElsewhere(storage);
 
-            try {
-                changeFileEncryption(storage.getWalletFile(), currentPassword, newPassword);
+                closeDataSource();
 
-                //This sets the new password on the datasource for the next updatePassword check
-                getDataSource(storage, newPassword);
-            } catch(Exception e) {
-                //The wallet file is either unchanged or fully converted, so do not go on to write to it with a password it may not have
-                log.error("Error changing database password", e);
-                throw new StorageException("Failed to change the password of the wallet file.\n" + e.getMessage(), e);
+                try {
+                    changeFileEncryption(storage.getWalletFile(), currentPassword, newPassword);
+                    getDataSource(storage, newPassword);
+                } catch(Exception e) {
+                    //The change had begun, so which password opens the file is not known now. Throw the marker without the cause: its
+                    //message and stack carry the file path, which must not reach the log or the user
+                    log.error("Error changing database password: " + e.getClass().getName());
+                    throw new StorageException(PASSWORD_CHANGE_INCOMPLETE);
+                }
             }
         }
     }
@@ -1089,8 +1120,25 @@ public class DbPersistence implements Persistence {
     }
 
     private void closeDataSource() {
-        if(dataSource != null && !dataSource.isClosed()) {
-            dataSource.close();
+        synchronized(POOLS_LOCK) {
+            if(dataSource != null && !dataSource.isClosed()) {
+                dataSource.close();
+            }
+            deregister();
+        }
+    }
+
+    /** Take this pool off the shared list under the key it was registered with. Caller must hold POOLS_LOCK. */
+    private void deregister() {
+        if(openPoolKey != null) {
+            Set<DbPersistence> pools = OPEN_POOLS.get(openPoolKey);
+            if(pools != null) {
+                pools.remove(this);
+                if(pools.isEmpty()) {
+                    OPEN_POOLS.remove(openPoolKey);
+                }
+            }
+            openPoolKey = null;
         }
     }
 
@@ -1137,10 +1185,62 @@ public class DbPersistence implements Persistence {
 
     private HikariDataSource getDataSource(Storage storage, String password) throws StorageException {
         if(dataSource == null || dataSource.isClosed()) {
-            dataSource = createDataSource(storage.getWalletFile(), password);
+            synchronized(POOLS_LOCK) {
+                if(dataSource == null || dataSource.isClosed()) {
+                    //copyWallet and writeBinaryHeader close the pool without closeDataSource, so take any old key off before registering
+                    //the new one, or after a rename this object would stand under both paths
+                    deregister();
+                    Path key = realFileKey(storage.getWalletFile());
+                    //createDataSource throws on failure, so a pool that never opened is never registered
+                    dataSource = createDataSource(storage.getWalletFile(), password);
+                    openPoolKey = key;
+                    OPEN_POOLS.computeIfAbsent(key, k -> new HashSet<>()).add(this);
+                }
+            }
         }
 
         return dataSource;
+    }
+
+    //The real path, link and letter case resolved, so another spelling of the file is seen as the same key
+    private Path realFileKey(File walletFile) {
+        return getRealPath(walletFile.getAbsoluteFile().toPath());
+    }
+
+    /** Whether another live connection holds the same real file. A pool closed by another path does not count. Caller holds POOLS_LOCK. */
+    private boolean heldByOther(File walletFile) {
+        Set<DbPersistence> pools = OPEN_POOLS.get(realFileKey(walletFile));
+        if(pools == null) {
+            return false;
+        }
+        for(DbPersistence pool : pools) {
+            if(pool != this && pool.dataSource != null && !pool.dataSource.isClosed()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    //Set the flag and refuse if the file is held elsewhere. Used before the early question's gap is closed, under the lock
+    private void refuseIfHeldElsewhere(Storage storage) throws StorageException {
+        synchronized(POOLS_LOCK) {
+            if(heldByOther(storage.getWalletFile())) {
+                passwordChangeRefused = true;
+                throw new StorageException(FILE_OPEN_ELSEWHERE);
+            }
+        }
+    }
+
+    /** The early question: true when the same file is held more than once, or when it cannot be sure. */
+    public boolean isWalletFileOpenElsewhere(Storage storage) {
+        synchronized(POOLS_LOCK) {
+            try {
+                return heldByOther(storage.getWalletFile());
+            } catch(RuntimeException e) {
+                log.warn("Could not tell whether the wallet file is open elsewhere (" + e.getClass().getName() + "); refusing the password change");
+                return true;
+            }
+        }
     }
 
     private HikariDataSource createDataSource(File walletFile, String password) throws StorageException {

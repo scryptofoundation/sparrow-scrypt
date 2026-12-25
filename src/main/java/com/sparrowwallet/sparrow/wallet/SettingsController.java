@@ -1355,6 +1355,23 @@ public class SettingsController extends WalletFormController implements Initiali
         }
 
         if(password.isPresent()) {
+            //Only a change to the password is refused; an ordinary Apply (a label, the gap limit) on a file held twice goes through.
+            //A change is: an explicit change or the tick, a first password (never had a key, or empty and one is now typed), or taking
+            //the password away (through the change flow). An empty password on an already-empty or never-set wallet is not a change.
+            boolean changesPassword = changePassword || dlg.isChangePassword()
+                    || requirement == WalletPasswordDialog.PasswordRequirement.UPDATE_NEW
+                    || (requirement == WalletPasswordDialog.PasswordRequirement.UPDATE_EMPTY && password.get().length() > 0);
+
+            //Ask before anything is locked or unlocked in memory: a password change replaces the file, which cannot be done while this
+            //program holds the same file open more than once. Refuse now, touch nothing, so the open wallet goes on saving as before
+            //under its present password. The guard in DbPersistence covers the gap up to the file replacement.
+            if(changesPassword && walletForm.getStorage().isWalletFileOpenElsewhere()) {
+                AppServices.showErrorDialog(PasswordNotChangedException.TITLE, SettingsWalletForm.OPEN_ELSEWHERE_EARLY);
+                revert.setDisable(false);
+                apply.setDisable(false);
+                return false;
+            }
+
             if(dlg.isBackupExisting()) {
                 try {
                     walletForm.saveBackup();

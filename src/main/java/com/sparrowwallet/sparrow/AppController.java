@@ -1512,6 +1512,25 @@ public class AppController implements Initializable {
             } catch(InvalidWalletException e) {
                 throw new IllegalStateException("Wallet file is not valid: " + e.getMessage());
             }
+            if(walletAndKey.getWallet().isMasterWallet()) {
+                //If this program already shows this file in a window, opening it again would leave a second connection to the file,
+                //and a later password change could not replace the file while that second connection held it. Bring the open window
+                //forward, select the wallet, and close this just-loaded connection instead of adding a duplicate. The file is matched
+                //by itself (link and letter case resolved), not by the wallet id, which is built from the path text. A renamed or new
+                //file matches no open window, so this does not fire.
+                Window existingWindow = AppServices.get().getWindowForWalletFile(storage.getWalletFile());
+                if(existingWindow instanceof Stage existingStage) {
+                    existingStage.toFront();
+                    //Select the tab with the open wallet's OWN wallet and storage: its id is built from its own path, so the
+                    //just-loaded one at a link or other letters would find neither its id nor its path
+                    WalletTabData existingData = AppServices.get().getOpenWalletDataForFile(storage.getWalletFile());
+                    if(existingData != null) {
+                        EventManager.get().post(new ViewWalletEvent(existingWindow, existingData.getWallet(), existingData.getStorage()));
+                    }
+                    storage.close();
+                    return;
+                }
+            }
             AppController walletAppController = appController.addWalletTabOrWindow(storage, walletAndKey.getWallet(), forceSameWindow);
             for(Map.Entry<WalletAndKey, Storage> entry : walletAndKey.getChildWallets().entrySet()) {
                 openWallet(entry.getValue(), entry.getKey(), walletAppController, true, lockedAccounts);
@@ -1535,6 +1554,12 @@ public class AppController implements Initializable {
             }
         } catch(Exception e) {
             log.error("Error opening wallet", e);
+            //Close the just-loaded connection BEFORE the dialog, which waits for the user: if the open failed before this file
+            //reached a window (an invalid wallet, for one), the connection would otherwise linger open all that time and block a
+            //later password change. A connection a window already holds is left for that window.
+            if(walletAndKey.getWallet().isMasterWallet() && AppServices.get().getOpenWallets().values().stream().noneMatch(openStorage -> openStorage == storage)) {
+                storage.close();
+            }
             showErrorDialog("Error Opening Wallet", e.getMessage());
         } finally {
             walletAndKey.clear();

@@ -27,6 +27,9 @@ import com.sparrowwallet.drongo.uri.BitcoinURI;
 import com.sparrowwallet.sparrow.control.TrayManager;
 import com.sparrowwallet.sparrow.event.*;
 import com.sparrowwallet.sparrow.io.*;
+import com.sparrowwallet.sparrow.io.db.DbPersistence;
+import com.sparrowwallet.sparrow.wallet.PasswordNotChangedException;
+import com.sparrowwallet.sparrow.wallet.SettingsWalletForm;
 import com.sparrowwallet.sparrow.net.*;
 import com.sparrowwallet.sparrow.wallet.SameSeedChildWallets;
 import io.reactivex.rxjavafx.schedulers.JavaFxScheduler;
@@ -74,6 +77,7 @@ import java.awt.desktop.OpenURIHandler;
 import java.awt.event.KeyEvent;
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.net.*;
 import java.util.*;
 import java.util.List;
@@ -1122,6 +1126,42 @@ public class AppServices {
     public Window getWindowForWallet(String walletId) {
         Optional<Window> optWindow = walletWindows.entrySet().stream().filter(entry -> entry.getValue().stream().anyMatch(walletTabData -> walletTabData.getWalletForm().getWalletId().equals(walletId))).map(Map.Entry::getKey).findFirst();
         return optWindow.orElse(null);
+    }
+
+    //The window already showing this real file, matched by the file itself (link, letter case and mapped drive resolved), not by the
+    //wallet id, which is built from the path text and so misses a second spelling of the same file. Null when no window shows it.
+    public Window getWindowForWalletFile(File walletFile) {
+        for(Map.Entry<Window, List<WalletTabData>> entry : walletWindows.entrySet()) {
+            for(WalletTabData walletTabData : entry.getValue()) {
+                File openFile = walletTabData.getStorage().getWalletFile();
+                if(openFile != null && isSameWalletFile(openFile, walletFile)) {
+                    return entry.getKey();
+                }
+            }
+        }
+        return null;
+    }
+
+    //The open wallet already showing this real file, so its own wallet and storage (not the just-loaded one at another spelling) can
+    //select the right tab. Matched by the file itself, as above.
+    public WalletTabData getOpenWalletDataForFile(File walletFile) {
+        for(List<WalletTabData> walletTabDataList : walletWindows.values()) {
+            for(WalletTabData walletTabData : walletTabDataList) {
+                File openFile = walletTabData.getStorage().getWalletFile();
+                if(openFile != null && isSameWalletFile(openFile, walletFile)) {
+                    return walletTabData;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isSameWalletFile(File a, File b) {
+        try {
+            return Files.isSameFile(a.toPath(), b.toPath());
+        } catch(IOException e) {
+            return a.getAbsoluteFile().equals(b.getAbsoluteFile());
+        }
     }
 
     public Window getWindowForPSBT(PSBT psbt) {
@@ -2182,11 +2222,18 @@ public class AppServices {
 
     @Subscribe
     public void walletPasswordChangeFailed(WalletPasswordChangeFailedEvent event) {
-        //Removing a password writes the wallet first, so its changes are saved under the password the file keeps
-        String consequence = event.isPasswordRemoved() ? "The wallet file still has its previous password, and changes to the wallet continue to be saved with it."
-                : "The wallet file keeps its previous password, and changes to the wallet cannot be saved until the password has been changed.";
-        String content = event.getException().getMessage() + "\n\n" + consequence;
-        Platform.runLater(() -> showErrorDialog("Error saving " + event.getWallet().getMasterName(), content));
+        //A failed password change must not be reported as keeping the previous password. A refusal while the file was held elsewhere
+        //changed nothing (first text, second form); any other failure had begun and its state is not known (second text).
+        String title;
+        String content;
+        if(DbPersistence.FILE_OPEN_ELSEWHERE.equals(event.getException().getMessage())) {
+            title = PasswordNotChangedException.TITLE;
+            content = SettingsWalletForm.OPEN_ELSEWHERE_LAST_GUARD;
+        } else {
+            title = SettingsWalletForm.CHANGE_NOT_COMPLETE_TITLE;
+            content = SettingsWalletForm.changeNotCompleteText(event.getWallet(), event.isPasswordRemoved());
+        }
+        Platform.runLater(() -> showErrorDialog(title, content));
     }
 
     @Subscribe

@@ -32,6 +32,10 @@ public interface Persistence {
     String getWalletId(Storage storage, Wallet wallet);
     String getWalletName(File walletFile, Wallet wallet);
     void copyWallet(File walletFile, OutputStream outputStream) throws IOException;
+    //Whether this program holds the same wallet file open more than once. Asked before a password change locks anything in memory.
+    default boolean isWalletFileOpenElsewhere(Storage storage) {
+        return false;
+    }
     boolean isClosed();
     void close();
 }
