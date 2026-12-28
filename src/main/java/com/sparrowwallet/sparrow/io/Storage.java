@@ -148,15 +148,18 @@ public class Storage {
      * Wallets created before the per-wallet coin field (the single-coin flavor era) have no stored coin
      * and would fall back to the process coin - mis-branding e.g. a Dogecoin wallet opened in the
      * Litecoin app and gating it off its own server. Child wallets follow the master via Wallet.getCoin().
+     * Where neither folder nor derivation names a coin, it is the one the wallet was read under: without any, the
+     * wallet would be of the coin of whichever tab is in front, and change with it.
      */
     private void inferLegacyCoin(Wallet wallet) {
         if(wallet.coin() == null) {
             Coin pathCoin = inferCoinFromPath();
             Coin inferred = pathCoin != null ? pathCoin : inferCoinFromDerivation(wallet);
-            if(inferred != null) {
-                log.info("Inferred coin " + inferred + " for legacy wallet " + wallet.getName() + " (" + walletFile.getAbsolutePath() + ")");
-                wallet.setCoin(inferred);
+            if(inferred == null) {
+                inferred = getLoadCoin();
             }
+            log.info("Inferred coin " + inferred + " for legacy wallet " + wallet.getName() + " (" + walletFile.getAbsolutePath() + ")");
+            wallet.setCoin(inferred);
         } else {
             //Repair: interim 2026-07-22 builds could stamp LITECOIN into a legacy flavor wallet via the
             //derivation-based inference (all flavor wallets derive at Litecoin's 2'). The flavor home
