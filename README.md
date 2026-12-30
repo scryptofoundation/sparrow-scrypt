@@ -29,8 +29,8 @@ Every coin is supported on mainnet, through the public servers listed below or y
 - Seven Scrypt coins in one app, with servers set per coin and test mode for every coin.
 - Litecoin MWEB: a private wallet next to the public one, one-click moves between them, and Electrum-LTC view-key import and export.
 - Litecoin inscriptions: view, protect, send and mint. Litecoin runes: view, protect, mint and etch; please wait with sending them until a later version, because the app's checks before sending are not strict enough yet and runes could be lost. Inscriptions on Dogecoin, Pepecoin, Bellscoin and Junkcoin: view, send and mint (Doginals on Dogecoin, Pepecoin and Junkcoin).
-- An inscription check for every wallet output, so coins holding an inscription or token are not spent by accident: Public (the coin's public indexer), Your own (your ord server) or Built-in (on-chain through your wallet server). Each output's result shows in the UTXOs tab, and the check catches reorgs and inscriptions an indexer missed.
-- Token balances: LTC-20, DRC-20, PRC-20, BEL-20 and junk-20, and dunes and junes.
+- An inscription check for every wallet output, so that coins it finds to hold an inscription, or runes on Litecoin, are not spent by accident. The check can miss one: keep valuable ones in a wallet of their own. It asks Public (the coin's public indexer), Your own (your ord server) or Built-in (on-chain through your wallet server). Each output's result shows in the UTXOs tab, and the check catches reorgs and inscriptions an indexer missed.
+- Token balances are not shown yet, except for runes on Litecoin. Dunes on Dogecoin and junes on Junkcoin are not supported: please keep them in a wallet of their own and do not send from it.
 - Seed imports from each coin's own wallet app (MyDoge, Peppool, Dingo, JunkieWally, luckycoinwallet, Nintondo) and from Cake Wallet.
 - An encrypted seed backup file (Argon2id and AES-GCM, with its own password).
 - LitVM on testnet: zkLTC, ERC-20 tokens, NFTs, token creation and bridges, linked to a Litecoin wallet. LitVM requests go through the app's proxy or Tor, and a send whose outcome is not known yet keeps a notice until it is.
@@ -52,7 +52,34 @@ All taken in test mode with throwaway wallets.
 
 ## Roadmap
 
-![Roadmap: what is done, what comes next, and what comes later](docs/images/roadmap.png)
+What is planned for the desktop app and for [Sparrow-Scrypt Mobile](https://github.com/scryptofoundation/sparrow-scrypt-mobile). Both apps are still beta. There are no dates: a version comes out when its checks are done, and plans can change. What each version brought is on its release page.
+
+**Done since the first beta, which came out in November 2026**
+
+- Installers for Windows and for Debian and Ubuntu, and Mac builds signed and notarized by Apple.
+- Inscriptions beyond Litecoin: view, send and mint on Dogecoin, Pepecoin, Bellscoin and Junkcoin. Junkcoin has no public inscription server, so there you need your own server or the built-in check.
+- A check that looks for inscriptions, on the desktop and on the phone, so that you do not spend one by accident. It can miss one.
+- NFTs on LitVM, for now a test network: what is on it has no real value.
+- Phone: Taproot wallets on Litecoin and Bellscoin, and a Collectibles screen for inscriptions.
+- Phone: your own server can ask for an access key. That is a password for the server, not a key of your wallet.
+
+**Next**
+
+- Desktop and phone: fixes from the public beta come before new features.
+- Desktop: stricter checks before runes, which are tokens on Litecoin, are sent. Until a release page says otherwise, please wait with sending runes. More about them is on the wiki page [Inscriptions](https://github.com/scryptofoundation/sparrow-scrypt/wiki/Inscriptions).
+- Desktop: a Tokens tab with balances, and sending tokens.
+- Phone: token balances, and a total in US dollars on the wallet list.
+- Phone: sending tokens, after the balances.
+
+**Later**
+
+- Phone: watch-only wallets, multisig and hardware wallets, and moving the coins from a paper wallet by scanning its QR code.
+- Phone: an iPhone app, and releases in the app stores. Today we have no app in any store: one with our name there is not ours.
+- Hardware wallets: checking which device can sign for which coin. So far we checked Litecoin and Dogecoin, with a Trezor emulator and not with a real device.
+- Litecoin: the app checks confirmations by itself, with the block headers.
+- LitVM's main network, once its official details are published and checked.
+- OmniLite, another kind of token on Litecoin, through your own OmniLite node.
+- A way for AI agents to read a wallet and prepare a payment that you approve in the app. It will be off unless you turn it on, and it is planned so that the agent never sees keys and never signs.
 
 ## Public servers
 
@@ -68,7 +95,7 @@ With Server set to Public Server, each coin connects to one of these. You can po
 | Luckycoin | Esplora: luckyscan.org | None |
 | Bellscoin | Esplora: api.nintondo.io | None |
 
-Inscriptions are read from ordliteverse.com for Litecoin and from Nintondo for Dogecoin, Pepecoin and Bellscoin, or from your own ord server. Junkcoin inscriptions need your own ord-junkcoin server. LTC-20 balances are read from Litescribe on mainnet.
+Inscriptions are read from ordliteverse.com for Litecoin and from Nintondo for Dogecoin, Pepecoin and Bellscoin, or from your own ord server. Junkcoin inscriptions need your own ord-junkcoin server.
 
 ## Downloads
 
