@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for testing. Never post a seed, a private key, a wallet password or a wallet file here: this page is public.
+        Thanks for testing. This page is public. Leave out seed words, passwords, private keys, wallet files, screenshots, addresses, amounts, transaction ids, names, folder names and the address of a server of your own. Do not write how much you hold or that your seed words are missing. We never ask for your seed words, a password, a key or a wallet file.
         A security hole (anything that could lose funds or leak keys) goes to the Security tab instead, not here.
   - type: dropdown
     id: coin
@@ -79,5 +79,5 @@ body:
     id: log
     attributes:
       label: Log
-      description: The relevant lines from sparrow.log in the home folder (%APPDATA%\Sparrow-Scrypt on Windows, ~/.sparrow-scrypt on macOS and Linux). Remove anything private first.
+      description: Please leave this empty. The log can show addresses, amounts and folder names, and this page is public.
       render: text

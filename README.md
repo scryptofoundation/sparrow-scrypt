@@ -28,7 +28,7 @@ Every coin is supported on mainnet, through the public servers listed below or y
 
 - Seven Scrypt coins in one app, with servers set per coin and test mode for every coin.
 - Litecoin MWEB: a private wallet next to the public one, one-click moves between them, and Electrum-LTC view-key import and export.
-- Litecoin inscriptions and runes: view, protect, send, mint and etch. Inscriptions on Dogecoin, Pepecoin, Bellscoin and Junkcoin: view, send and mint (Doginals on Dogecoin, Pepecoin and Junkcoin).
+- Litecoin inscriptions: view, protect, send and mint. Litecoin runes: view, protect, mint and etch; please wait with sending them until a later version, because the app's checks before sending are not strict enough yet and runes could be lost. Inscriptions on Dogecoin, Pepecoin, Bellscoin and Junkcoin: view, send and mint (Doginals on Dogecoin, Pepecoin and Junkcoin).
 - An inscription check for every wallet output, so coins holding an inscription or token are not spent by accident: Public (the coin's public indexer), Your own (your ord server) or Built-in (on-chain through your wallet server). Each output's result shows in the UTXOs tab, and the check catches reorgs and inscriptions an indexer missed.
 - Token balances: LTC-20, DRC-20, PRC-20, BEL-20 and junk-20, and dunes and junes.
 - Seed imports from each coin's own wallet app (MyDoge, Peppool, Dingo, JunkieWally, luckycoinwallet, Nintondo) and from Cake Wallet.
@@ -82,7 +82,11 @@ Builds are on the [Releases](../../releases) page, with SHA256 checksums. Check 
 | macOS 11 or later, Intel | | `Sparrow-Scrypt-2.5.7-macos-x86_64.zip` |
 
 - macOS: unzip, move `Sparrow-Scrypt.app` to Applications and open it. The app is signed and notarized by Apple.
-- Windows: run the `.msi`, or unzip the portable build and run `Sparrow-Scrypt.exe`. The Windows builds are not code-signed yet, so if SmartScreen stops it, choose More info, then Run anyway.
+- **Updating, on every system:** read the top of the [release page](../../releases) first, all of it, before you close the app or install anything.
+- **Windows, for the first time:** run the `.msi` installer, or unzip the portable build and run `Sparrow-Scrypt.exe`. The Windows builds are not code-signed yet: if SmartScreen stops it, check the file's checksum first, then choose More info and Run anyway.
+- **Windows, update with the `.msi`:** do not install over the version you have. The part "Windows: read this before you install" on that page tells you how to copy your wallets and remove the earlier version. Uninstalling deletes the folder the program is installed in, with everything in it, also your own files.
+- **Windows, update with the `.zip`:** there is nothing to remove. Close the app, make a copy of your wallets folder, and unzip the new version into a new folder of its own.
+- **Every system:** check the file's checksum before you run it.
 - Linux: install the `.deb` (`sudo apt install ./sparrowscryptwallet_2.5.7-1_amd64.deb`), or extract the portable build and run `Sparrow-Scrypt/bin/sparrow`.
 
 ## Building
@@ -114,7 +118,13 @@ Test networks keep their own config and wallets in subfolders.
 
 ## Reporting problems
 
-Open an issue in this repository with the coin, the build, your system and what happened. The `sparrow.log` file in the home folder usually helps. Never post a seed, a private key or a wallet file.
+Open an issue in this repository with the coin, the build, your system and what happened. Everybody can read an issue. Leave out seed words, passwords, private keys, wallet files, screenshots, addresses, amounts, transaction ids, names, folder names and the address of a server of your own. Take these out of the error text too. Leave the field for the log empty. Do not write how much you hold or that your seed words are missing.
+
+We never ask for your seed words, a password, a key, a wallet file or access to your computer. Whoever does is a thief.
+
+**Send a private report instead** (Security, then "Report a vulnerability") if coins went to another address, if the app showed something else than it signed, if words or keys became visible, or if a downloaded file does not match its checksum. Leave out words, passwords, keys and wallet files there too.
+
+Our answers come only from the account scryptofoundation, with the word Owner beside the name. Follow no link, no program and no advice there from anybody else.
 
 ## License
 
